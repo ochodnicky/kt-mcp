@@ -723,7 +723,8 @@ export function parseDayBalance(data: unknown, date: string): DayBalance {
   }
 
   const intake = num(balance['intake']);
-  const output = num(balance['output'] ?? balance['energyOutputTotal']);
+  const maintenance = num(balance['energyIntakeMaintenance']);
+  const output = maintenance === null ? null : num(balance['output'] ?? balance['energyOutputTotal']);
   return {
     date,
     energyUnit,
@@ -731,7 +732,7 @@ export function parseDayBalance(data: unknown, date: string): DayBalance {
     target: num(balance['target']),
     output,
     basal: num(balance['basal']),
-    maintenance: num(balance['energyIntakeMaintenance']),
+    maintenance,
     plannedDeficit: num(balance['energyDeficit']),
     remaining: num(balance['intakeRest']),
     netBalance: intake !== null && output !== null ? Math.round((intake - output) * 10) / 10 : null,

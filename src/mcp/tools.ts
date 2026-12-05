@@ -611,7 +611,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
       description:
         'The site\'s own balance for one day: energy eaten against the goal, energy spent (basal + activity), and goal-vs-actual for protein, carbohydrate, fat, fibre, sugar, salt and more, each with its unit. Read-only. ' +
         'Use it for "am I on track today", "how much protein do I still need". net_balance is intake minus output (negative = deficit); planned_deficit is the site\'s own "Kalorický deficit", i.e. goal minus maintenance — a plan, not what the day came to. ' +
-        'Intake 0 means nothing was logged.',
+        'When maintenance intake is unavailable, output and net_balance are null; target and remaining can still be available. Intake 0 means nothing was logged.',
       inputSchema: z.object({ date: czDate().optional().describe(dateDescription) }),
       annotations: READ,
     },
@@ -625,7 +625,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
       description:
         `Daily balance (as get_day_balance) for every day from \`from\` to \`to\`, both included, at most ${MAX_LONG_RANGE_DAYS} days, plus averages. Read-only. ` +
         'Use it for trends: "how was my deficit this month", "did I hit my protein goal on average". ' +
-        'Days with no intake are treated as not logged and left out of the averages (days.logged says how many counted). Days that failed to load are listed in failed_dates. A login failure fails the whole call.',
+        'Days with no intake are treated as not logged and left out of the averages (days.logged says how many counted). output_days and net_balance_days count logged days with known values for each average. When maintenance intake is unavailable, output and net_balance are null. Days that failed to load are listed in failed_dates. A login failure fails the whole call.',
       inputSchema: z.object({
         from: czDate().describe('First day, dd.MM.yyyy.'),
         to: czDate().describe(`Last day, dd.MM.yyyy. At most ${MAX_LONG_RANGE_DAYS} days from "from", both included.`),
@@ -644,6 +644,8 @@ export function registerTools(server: McpServer, kt: KtClient): void {
         averages_over_logged_days: {
           intake: summary.averageIntake,
           output: summary.averageOutput,
+          output_days: summary.outputDays,
+          net_balance_days: summary.netBalanceDays,
           net_balance: summary.averageNetBalance,
           nutrients: summary.nutrients.map(n => ({
             code: n.code,
@@ -661,6 +663,7 @@ export function registerTools(server: McpServer, kt: KtClient): void {
                 date: o.date,
                 intake: o.balance.intake,
                 target: o.balance.target,
+                remaining: o.balance.remaining,
                 output: o.balance.output,
                 net_balance: o.balance.netBalance,
                 weight: o.balance.weight,
