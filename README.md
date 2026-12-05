@@ -6,7 +6,7 @@ Self-hosted [MCP](https://modelcontextprotocol.io) server, který propojí AI ag
 
 Řeknete *„snědl jsem 3 vejce a banán"* — agent prohledá českou databázi potravin, vybere správnou porci a zapíše záznamy do vašeho skutečného jídelníčku. Oficiální aplikace zůstává zdrojem pravdy, takže prémiové funkce fungují dál.
 
-Postaveno a otestováno s **Claudem** (desktop, mobil i web přes custom connector), ale server mluví standardním MCP přes HTTPS s OAuth 2.1, takže se může připojit jakýkoli agent, který podporuje vzdálené MCP servery.
+Postaveno a otestováno s **Claudem** (desktop, mobil i web přes custom connector), ale server mluví standardním MCP přes HTTPS s OAuth 2.1, takže se může připojit jakýkoli agent, který podporuje vzdálené MCP servery — například Claude Code, Codex nebo ChatGPT. Server obsluhuje revizi protokolu **2026-07-28** (bezstavové požadavky, `server/discover`) a klientům, kteří ještě posílají `initialize`, odpovídá postaru (2025-11-25 a starší).
 
 > ## Neoficiální projekt, bez vazby na Dine4Fit
 >
@@ -29,7 +29,7 @@ Jakmile je agent připojený, přestane být zapisování jídel otravným prokl
 
 - **Zapisujte mluvením.** „K snídani jsem měl rohlík se šunkou a dvě vejce." Agent vyhledá potraviny, zvolí přirozené porce (*kus (55 g)* místo odhadovaných gramů) a zapíše každou položku do správného denního jídla.
 
-- **Zapisujte oblíbené.** „Přidej mi můj oblíbený kváskový chléb, dva plátky, ke snídani." Agent ho najde mezi vašimi oblíbenými potravinami (`list_favorite_foods`), zvolí porci a po potvrzení zapíše.
+- **Zapisujte oblíbené.** „Přidej mi můj oblíbený kváskový chléb, dva plátky, ke snídani." Agent ho najde mezi vašimi oblíbenými potravinami (`list_my_foods`), zvolí porci a po potvrzení zapíše.
 
 - **Zopakujte včerejšek.** „Zkopíruj včerejší oběd na dnes." nebo „Zkopíruj celý včerejšek na zítra."
 
@@ -69,10 +69,9 @@ Nástroje, které **mění deník**, jsou označené ✏️. Agent by je měl vo
 | `get_food_portions` | Vypíše přirozené porce potraviny (`kus (55 g)`, `velký kus (60 g)`), takže „3 vejce" se zapíšou jako tři kusy, ne odhadnutá váha. |
 | `get_food_nutrition` | Kalorie a makra pro dané množství, přepočítané samotným webem. Pouze čtení. |
 | `log_food` ✏️ | Zapíše záznam o jídle do jídelníčku. |
-| `list_favorite_foods` | Oblíbené potraviny, volitelně filtrované podle názvu (bez ohledu na diakritiku a velikost písmen). Id funguje s `get_food_portions` a `log_food`. Pouze čtení. |
-| `list_common_foods` | Potraviny, které zapisujete nejčastěji. Pouze čtení. |
+| `list_my_foods` | Oblíbené potraviny (`source: "favorites"`, výchozí) nebo ty, které zapisujete nejčastěji (`"frequent"`), volitelně filtrované podle názvu (bez ohledu na diakritiku a velikost písmen). Id funguje s `get_food_portions` a `log_food`. Pouze čtení. |
 | `log_custom_food` ✏️ | Zapíše **vlastní** potravu s názvem a energií, které zadáte (jídlo z restaurace, údaj z obalu), volitelně s gramy živin. Je to jednorázový řádek: do databáze ani mezi oblíbené se nepřidá a později se nevyhledá. Energie je v kcal; pokud váš deník pracuje v kJ, nástroj kcal odmítne a řekne, jakou jednotku použít, takže se kcal nikdy neuloží jako kJ. Má-li potravina v databázi záznam, použijte `search_food` a `log_food`. |
-| `add_favorite_food` ✏️ / `remove_favorite_food` ✏️ | Přidá potravinu mezi oblíbené, resp. ji odebere, a ověří výsledek. Neovlivní žádné záznamy. |
+| `set_favorite_food` ✏️ | Přidá potravinu mezi oblíbené (`favorite: true`), resp. ji odebere (`false`), a ověří výsledek. Neovlivní žádné záznamy. |
 
 ### Co jsem snědl (čtení)
 
@@ -106,15 +105,14 @@ Nástroje, které **mění deník**, jsou označené ✏️. Agent by je měl vo
 
 | Nástroj | Účel |
 |---|---|
-| `list_favorite_activities` | Oblíbené aktivity s kcal na kg a minutu a kcal za minutu pro vaši současnou váhu. `activity_id` funguje s `log_activity`. Pouze čtení. |
-| `list_common_activities` | Aktivity, které zapisujete nejčastěji. Pouze čtení. Na webu je seznam prázdný, dokud se nenaplní používáním; tvar neprázdného seznamu se při vývoji nedal ověřit. |
+| `list_my_activities` | Oblíbené aktivity (výchozí; s kcal na kg a minutu a kcal za minutu pro vaši současnou váhu) nebo ty, které zapisujete nejčastěji (`source: "frequent"`; na webu je seznam prázdný, dokud se nenaplní používáním, a tvar neprázdného seznamu se při vývoji nedal ověřit). `activity_id` funguje s `log_activity`. Pouze čtení. |
 | `log_custom_activity` ✏️ | Zapíše **vlastní** aktivitu s názvem, délkou v minutách a spálenou energií (lekce, zápas). Jednorázový řádek, do katalogu se nepřidá. Stejná kontrola jednotky energie jako u vlastní potraviny. Existuje-li aktivita v katalogu, použijte `search_activity` a `log_activity`, kde energii počítá web podle vaší váhy. |
-| `add_favorite_activity` ✏️ / `remove_favorite_activity` ✏️ | Přidá aktivitu mezi oblíbené, resp. ji odebere, a ověří výsledek. Zápisy v deníku se nemění. |
+| `set_favorite_activity` ✏️ | Přidá aktivitu mezi oblíbené, resp. ji odebere, a ověří výsledek. Zápisy v deníku se nemění. |
 | `list_regular_activities` | Týdenní rutina: aktivity, které web opakuje v zadané dny. Každý den má vlastní `regular_activity_id`. Pouze čtení. |
 | `add_regular_activity` ✏️ | Přidá aktivitu do týdenní rutiny na vybrané dny (v minutách). Je to **trvalá změna**: web ji od teď počítá v těchto dnech, takže mění energetický obraz každého takového dne. Při nastaveném paušálním výdeji (úroveň aktivity nad sedavou) se může započítat dvakrát. Stejnou aktivitu na stejný den nepřidá podruhé. |
 | `delete_regular_activity` ✏️ | Smaže jeden den rutiny. Přijme jen id, které web právě vypsal. Už zapsané aktivity v deníku se nemění. |
 | `update_activity` ✏️ | Změní délku zapsané aktivity (v minutách); web přepočítá energii. Jen aktivity měřené v hodinách. Aktivity ze synchronizace (hodinky, telefon) web většinou upravit nedovolí. |
-| `list_day_templates` / `get_day_template` | Uložené šablony dne („Moje jídelníčky“) a jejich obsah po jídlech i s poznámkami. Pouze čtení. |
+| `list_day_templates` | Uložené šablony dne („Moje jídelníčky“); s `template_id` obsah jedné šablony po jídlech i s poznámkami. Pouze čtení. |
 | `save_day_as_template` ✏️ | Uloží potraviny zvoleného dne jako novou šablonu (volitelně i poznámky). Aktivity se do šablony uložit nedají. Druhé volání vytvoří druhou šablonu. |
 | `apply_day_template` ✏️ | Zapíše šablonu do 1–7 dnů. Řádky se k dni **přidají**, takže druhé použití nebo použití na den s jídlem je zdvojí. Výsledek porovná počet záznamů každého dne před a po. |
 | `delete_day_template` ✏️ | Smaže uloženou šablonu. Dny, do kterých byla dřív zapsána, se nemění. |
@@ -172,7 +170,7 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 
 | Řeknete | Agent použije |
 |---|---|
-| „Přidej mi můj oblíbený kváskový chléb, dva plátky, ke snídani." | `list_favorite_foods` → `get_food_portions` → `log_food` |
+| „Přidej mi můj oblíbený kváskový chléb, dva plátky, ke snídani." | `list_my_foods` → `get_food_portions` → `log_food` |
 | „Která jídla mi za poslední týden dodala nejvíc bílkovin?" | `get_nutrient_ranking` |
 | „Z čeho je ta moje mrkvová bábovka a kolik má bílkovin?" | `list_my_meals` → `get_meal_details` |
 | „Kolik bílkovin mi dnes ještě chybí?" | `get_day_balance` |
@@ -195,9 +193,9 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 | „Co jsem dnes zatím snědl?" | `get_day_entries` |
 | „Co jsem jedl minulý týden?" | `get_diary_range` (nejvýš 14 dní najednou) |
 | „Jak si stojím dnes proti cílům u bílkovin, sacharidů a tuků?" | `get_day_balance` |
-| „Co zapisuju nejčastěji?" | `list_common_foods` |
-| „Přidej skyr mezi oblíbené." | `search_food` → `add_favorite_food` |
-| „Odeber ho z oblíbených." | `list_favorite_foods` → `remove_favorite_food` |
+| „Co zapisuju nejčastěji?" | `list_my_foods` (`source: "frequent"`) |
+| „Přidej skyr mezi oblíbené." | `search_food` → `set_favorite_food` |
+| „Odeber ho z oblíbených." | `list_my_foods` → `set_favorite_food` (`favorite: false`) |
 | „Zkopíruj celý včerejšek na zítra." | `copy_day` |
 | „Ulož tenhle recept z fotky jako jídlo." | `search_food` → `create_meal` |
 | „Zapiš moji mrkvovou bábovku k večeři." | `list_my_meals` → `log_meal` |
@@ -224,19 +222,19 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 | „Přesuň večeři z dneška na zítřek." | `get_day_entries` → `move_diary_entry` s `to_date` |
 | „Najdi večeři do 500 kcal na 100 g s aspoň 10 g bílkovin." | `search_recipes` |
 | „Jak se dělá ten recept a kolik má kcal na porci?" | `get_recipe` |
-| „Co obvykle cvičím?" | `list_common_activities` |
+| „Co obvykle cvičím?" | `list_my_activities` (`source: "frequent"`) |
 | „Dal jsem si v restauraci řízek s bramborami, odhadem 900 kcal, a 40 g bílkovin." | `log_custom_food` |
 | „Zapiš hodinu tance, hodinky ukázaly 380 kcal." | `log_custom_activity` |
 | „Přejmenuj ten recept na Rychlá polévka a nastav 4 porce." | `list_my_meals` → `update_meal` |
 | „V té polévce dej místo mrkve 200 g celeru." | `list_my_meals` → `get_meal_details` → `change_meal_ingredients` |
-| „Zapiš moje oblíbené plavání na 45 minut." | `list_favorite_activities` → `log_activity` |
-| „Přidej plavání mezi oblíbené aktivity." | `search_activity` → `add_favorite_activity` |
+| „Zapiš moje oblíbené plavání na 45 minut." | `list_my_activities` → `log_activity` |
+| „Přidej plavání mezi oblíbené aktivity." | `search_activity` → `set_favorite_activity` |
 | „Každé pondělí a čtvrtek chodím 40 minut." | `search_activity` → `add_regular_activity` (po potvrzení) |
 | „Co mám v týdenní rutině?" | `list_regular_activities` |
 | „Zruš pondělní plavání z rutiny." | `list_regular_activities` → `delete_regular_activity` |
 | „To plavání včera trvalo 45 minut, ne 30." | `get_day_entries` → `update_activity` |
 | „Ulož dnešek jako šablonu Běžný den." | `save_day_as_template` |
-| „Zapiš do zítřka šablonu Běžný den." | `list_day_templates` → `get_day_template` → `apply_day_template` |
+| „Zapiš do zítřka šablonu Běžný den." | `list_day_templates` → `list_day_templates` (s `template_id`) → `apply_day_template` |
 | „Smaž šablonu Běžný den." | `list_day_templates` → `delete_day_template` (po potvrzení) |
 
 ### Jak se zápisy hlídají
@@ -254,7 +252,7 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 
 | Nástroj | Nejdelší rozsah |
 |---|---|
-| `get_diary_range` | 14 dní (vrací každou položku) |
+| `get_diary_range` | 14 dní (každá položka stručně, s `detail: "full"` se všemi živinami) |
 | `export_diary_csv` | 31 dní |
 | `get_nutrient_ranking`, `get_balance_range` | 90 dní (vrací jen agregáty) |
 | `get_goal_analysis`, `get_hydration` | 366 dní (web počítá sám, jedním dotazem) |
@@ -262,7 +260,7 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 | `search_recipes` | 25 receptů na stránku |
 | `apply_day_template` | 7 dnů na volání |
 
-Dny se načítají postupně, jeden po druhém. Dny, které už skončily, se v serveru **drží v paměti 5 minut**, takže opakovaný dotaz na delší rozsah je rychlý (30 dní: ~3 s → ~0,2 s). Dnešek a budoucnost se nikdy neukládají, každý zápis přes tento server paměť celou vyprázdní a čtení, která zápis ověřují, ji obcházejí. Změna provedená mimo tento server (v aplikaci) se tedy v minulých dnech může objevit až po uplynutí 5 minut.
+Dny se načítají po čtyřech najednou a každý dotaz na web má limit 20 s: když web neodpoví, nástroj skončí srozumitelnou chybou místo visení, a čtecí nástroj se zastaví i tehdy, když agent volání zruší. Zápisy se nikdy neruší v polovině; po vypršení limitu chyba řekne, že zápis možná proběhl a je třeba ho zkontrolovat. Dny, které už skončily, se v serveru **drží v paměti 5 minut**, takže opakovaný dotaz na delší rozsah je rychlý (30 dní: ~3 s → ~0,2 s). Dnešek a budoucnost se nikdy neukládají, každý zápis přes tento server paměť celou vyprázdní a čtení, která zápis ověřují, ji obcházejí. Změna provedená mimo tento server (v aplikaci) se tedy v minulých dnech může objevit až po uplynutí 5 minut.
 
 ### Kontrolní skript
 
@@ -321,7 +319,9 @@ Dvě hesla, každé hlídá něco jiného:
    (`MCP_AUTH_PASSWORD`). Přihlašovací údaje ke kalorickým tabulkám zůstávají
    na vašem serveru; agent je nikdy nevidí.
 2. V agentovi přidáte URL konektoru, `https://<your-host>/mcp`. Agent se u
-   vašeho serveru zaregistruje sám (dynamická registrace klientů).
+   vašeho serveru představí sám: buď adresou svého metadata dokumentu (Client ID
+   Metadata Document, doporučený způsob, který používá Claude i Codex), nebo
+   dynamickou registrací klientů pro starší klienty.
 3. Otevře se stránka v prohlížeči — obrazovka souhlasu vašeho serveru. Jednou
    zadáte `MCP_AUTH_PASSWORD`.
 4. Váš server vygeneruje unikátní náhodný přístupový token a předá ho agentovi,
@@ -399,7 +399,20 @@ Udržujte `docker-compose.yml` a `deploy/stack.yml` v souladu — první sestavu
 ./scripts/verify-deployment.sh https://<your-host>
 ```
 
-**5. Připojte agenta.** V Claudovi: Settings → Connectors → Add custom connector → zadejte `https://<your-host>/mcp`. Agent se sám zaregistruje, otevře stránku souhlasu a vy jednou zadáte `MCP_AUTH_PASSWORD`. Ostatní MCP klienti mají vlastní postup „přidat vzdálený MCP server" se stejnou URL.
+**5. Připojte agenta.** V Claudovi: Settings → Connectors → Add custom connector → zadejte `https://<your-host>/mcp`. Agent se sám zaregistruje, otevře stránku souhlasu a vy jednou zadáte `MCP_AUTH_PASSWORD`. Ostatní MCP klienti mají vlastní postup „přidat vzdálený MCP server" se stejnou URL, například:
+
+```bash
+# Claude Code
+claude mcp add --transport http kaloricketabulky https://<your-host>/mcp
+
+# Codex: do ~/.codex/config.toml přidejte
+#   [mcp_servers.kaloricketabulky]
+#   url = "https://<your-host>/mcp"
+# a pak se přihlaste (otevře se stránka souhlasu):
+codex mcp login kaloricketabulky
+```
+
+Všechny nástroje nesou anotace `readOnlyHint` / `destructiveHint`, takže klient může čtení pouštět bez ptaní a u zápisů se zeptat (v Codexu například `default_tools_approval_mode = "writes"`).
 
 ### Pozdější změna domény
 
@@ -433,9 +446,11 @@ Server je sám sobě OAuth 2.1 autorizačním serverem a implementuje, co MCP sp
 
 - `/.well-known/oauth-protected-resource/mcp` — RFC 9728 discovery
 - `/.well-known/oauth-authorization-server` — RFC 8414 discovery
-- `/authorize`, `/token`, `/register`, `/revoke` — authorization code + PKCE, dynamická registrace klientů, rotace refresh tokenů
+- `/authorize`, `/token`, `/register`, `/revoke` — authorization code + PKCE (S256), rotace refresh tokenů, odvolání tokenu
+- **Client ID Metadata Documents**: `client_id` může být https URL metadata dokumentu klienta, který server stáhne (jen https, jen veřejné adresy ověřené přímo při spojení, bez přesměrování, max. 5 kB, 5 s) a ověří, že se jmenuje sám sebou a je veřejný klient. Dynamická registrace (`/register`) zůstává pro starší klienty, je ale omezená na 50 uložených klientů.
+- Návrat z autorizace nese parametr `iss` (RFC 9207) a tokeny jsou vázané na zdroj `/mcp` (RFC 8707).
 
-Přístupové tokeny žijí 30 dní a persistují se do `/data` na volume, takže redeploy nevynutí nové připojení konektoru.
+Přístupové tokeny žijí 30 dní a persistují se do `/data` na volume, takže redeploy nevynutí nové připojení konektoru. Ve stavovém souboru jsou uložené jen jako SHA-256 otisky; únik souboru tedy nevydá použitelné tokeny. Soubor ze starší verze se při startu převede sám a dříve vydané tokeny platí dál.
 
 ### Co chrání přístupová fráze
 
@@ -448,10 +463,10 @@ odmítnuty, žádný veřejný endpoint nevydává credential a žádná variace
 cesty se k nástrojům bez tokenu nedostane.
 
 Dvě věci jsou veřejné záměrně a bezpečně: OAuth discovery dokumenty (vyžaduje je
-specifikace) a dynamická registrace klientů. Registrace klienta útočníkovi nic
+specifikace) a registrace klientů (metadata dokument i dynamická registrace). Registrace klienta útočníkovi nic
 nedá — token bez fráze stále nezíská.
 
-Hrubou sílu omezuje limit 100 požadavků za 15 minut na `/authorize`. Limiter
+Hrubou sílu omezuje limit 10 chybných hesel a 100 požadavků za 15 minut na `/authorize`. Limiter
 klíčuje podle IP klienta, proto nginx **přepisuje** `X-Forwarded-For` ověřenou
 hlavičkou `CF-Connecting-IP` od Cloudflare a aplikace věří přesně jednomu proxy
 hopu. Připojování k hlavičce od klienta — nebo `trust proxy: true` — by útočníkovi
@@ -461,7 +476,9 @@ Zbytková rizika, o kterých je dobré vědět: kdokoli s frází má plný př�
 jednotlivé tokeny nelze odvolat jinak než smazáním `/data/oauth-state.json`;
 a protože registrace klientů je otevřená, phishingový odkaz na stránku souhlasu
 by mohl frázi zachytit, kdybyste ji tam zadali — před autorizací zkontrolujte
-jméno klienta zobrazené ve formuláři.
+klienta a hlavně adresu, kam vás formulář po autorizaci pošle (stránka ji
+uvádí). U dynamicky registrovaného klienta je jméno jen to, co si sám uvedl;
+u klienta s metadata dokumentem stránka ukazuje doménu, která dokument vydává.
 
 ## Omezení
 

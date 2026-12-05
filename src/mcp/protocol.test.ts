@@ -6,9 +6,8 @@
 
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
+import { McpServer } from '@modelcontextprotocol/server';
 import type { KtClient } from '../kt/client.js';
 import { registerPrompts } from './prompts.js';
 import { registerTools } from './tools.js';
@@ -27,15 +26,15 @@ const EXPECTED_TOOLS = [
   'search_food', 'get_food_portions', 'get_food_nutrition', 'log_food', 'create_meal', 'list_my_meals', 'log_meal', 'delete_meal', 'get_day_summary',
   'get_day_entries', 'get_diary_range', 'get_nutrient_ranking', 'update_diary_entry', 'delete_diary_entry',
   'get_meal_details', 'get_day_balance', 'get_balance_range', 'get_weight_history', 'log_weight',
-  'list_favorite_foods', 'list_common_foods', 'add_favorite_food', 'remove_favorite_food',
+  'list_my_foods', 'set_favorite_food',
   'search_activity', 'log_activity', 'delete_activity', 'add_diary_note', 'delete_diary_note',
   'copy_meal', 'copy_day', 'export_diary_csv',
   'get_goals', 'update_goals', 'get_energy_model',
   'get_hydration', 'get_goal_analysis', 'list_tracked_measurements', 'add_tracked_measurement', 'delete_tracked_measurement',
   'move_diary_entry', 'search_recipes', 'get_recipe',
-  'list_favorite_activities', 'add_favorite_activity', 'remove_favorite_activity', 'list_regular_activities', 'add_regular_activity', 'delete_regular_activity',
-  'update_activity', 'list_day_templates', 'get_day_template', 'save_day_as_template', 'apply_day_template', 'delete_day_template',
-  'list_common_activities', 'log_custom_food', 'log_custom_activity', 'update_meal', 'change_meal_ingredients',
+  'list_my_activities', 'set_favorite_activity', 'list_regular_activities', 'add_regular_activity', 'delete_regular_activity',
+  'update_activity', 'list_day_templates', 'save_day_as_template', 'apply_day_template', 'delete_day_template',
+  'log_custom_food', 'log_custom_activity', 'update_meal', 'change_meal_ingredients',
 ];
 
 test('the SDK lists every tool, old and new, each with a description and an input schema', async () => {
@@ -76,8 +75,7 @@ test('the SDK lists every tool, old and new, each with a description and an inpu
   assert.deepEqual(byName.get('log_custom_activity')?.inputSchema.required?.sort(), ['energy', 'minutes', 'title']);
   assert.deepEqual(byName.get('update_meal')?.inputSchema.required, ['meal_id']);
   assert.deepEqual(byName.get('change_meal_ingredients')?.inputSchema.required, ['meal_id']);
-  assert.equal(byName.get('list_common_activities')?.annotations?.readOnlyHint, true);
-  for (const name of ['list_favorite_activities', 'list_regular_activities', 'list_day_templates']) {
+  for (const name of ['list_my_activities', 'list_regular_activities', 'list_day_templates']) {
     assert.equal(byName.get(name)?.annotations?.readOnlyHint, true, name);
   }
 });
@@ -189,4 +187,54 @@ test('log_meal refuses an amount of zero or less in the schema, before the handl
     assert.ok(r instanceof Error || (r as { isError?: boolean }).isError, JSON.stringify(args));
   }
   assert.equal(called, 0);
+});
+
+test('every tool carries a title and all four behaviour hints, and every write says whether it is destructive', async () => {
+  const client = await connect({});
+  const { tools } = await client.listTools();
+  for (const t of tools) {
+    assert.ok(t.title && t.title.length > 3, `${t.name} needs a title`);
+    const a = t.annotations ?? {};
+    for (const hint of ['readOnlyHint', 'destructiveHint', 'idempotentHint', 'openWorldHint'] as const) {
+      assert.equal(typeof a[hint], 'boolean', `${t.name}.${hint} must be explicit`);
+    }
+    if (a.readOnlyHint) assert.equal(a.destructiveHint, false, `${t.name}: a read-only tool cannot be destructive`);
+    assert.ok(t.name.length <= 64, `${t.name} is longer than 64 characters`);
+  }
+  // The most used tools: clients must be able to call them without asking.
+  for (const name of ['search_food', 'get_food_portions', 'get_food_nutrition', 'list_my_meals', 'get_day_summary']) {
+    assert.equal(tools.find(t => t.name === name)?.annotations?.readOnlyHint, true, name);
+  }
+  for (const name of ['log_food', 'create_meal', 'log_meal']) {
+    assert.equal(tools.find(t => t.name === name)?.annotations?.readOnlyHint, false, name);
+  }
+});
+
+test('the tool list stays compact: no description over 1500 characters, the whole list under 60 000 characters', async () => {
+  const client = await connect({});
+  const { tools } = await client.listTools();
+  for (const t of tools) assert.ok((t.description ?? '').length <= 1500, `${t.name} description is ${(t.description ?? '').length} characters`);
+  // Measured without the SDK's per-schema "$schema" dialect line, which is not ours to trim. 0.1.0 was 64 074 characters.
+  const size = JSON.stringify(tools, (key, value) => (key === '$schema' ? undefined : value)).length;
+  assert.ok(size < 60_000, `tools/list is ${size} characters`);
+});
+
+test('dates are pattern-checked in the published schema and refused before a handler runs', async () => {
+  let called = false;
+  const client = await connect({ getDayBalance: async () => ((called = true), {}) } as unknown as Partial<KtClient>);
+  const { tools } = await client.listTools();
+  const date = (tools.find(t => t.name === 'get_day_balance')?.inputSchema.properties as Record<string, { pattern?: string }>)['date'];
+  assert.ok(date?.pattern, 'the date property publishes a pattern');
+  const r = await client.callTool({ name: 'get_day_balance', arguments: { date: '2026-11-10' } }).catch(e => e);
+  assert.ok(r instanceof Error || (r as { isError?: boolean }).isError);
+  assert.equal(called, false);
+});
+
+test('results carry structuredContent and the same JSON, compact, as text', async () => {
+  const client = await connect({
+    search: async () => [{ id: 'f1', title: 'Vejce', energy: 140 }],
+  } as unknown as Partial<KtClient>);
+  const result = (await client.callTool({ name: 'search_food', arguments: { query: 'vejce' } })) as { content: Array<{ text: string }>; structuredContent?: unknown };
+  assert.deepEqual(result.structuredContent, JSON.parse(result.content[0]!.text));
+  assert.ok(!result.content[0]!.text.includes('\n'), 'the text copy is compact JSON');
 });

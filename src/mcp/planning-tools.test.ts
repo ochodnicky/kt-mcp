@@ -5,7 +5,7 @@
 
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 import type { KtClient } from '../kt/client.js';
 import type { Weekday } from '../kt/planning.js';
 import { registerTools } from './tools.js';
@@ -33,7 +33,7 @@ const activity = (minutes: number | null) => ({ id: 'act000000001', title: 'Test
 test('the tools that change standing data say so in their annotations: destructive where it deletes, not idempotent where it adds', () => {
   const tools = register({});
   const hint = (n: string, k: string) => tools.get(n)!.config.annotations?.[k];
-  for (const n of ['list_favorite_activities', 'list_regular_activities', 'list_day_templates', 'get_day_template']) assert.equal(hint(n, 'readOnlyHint'), true, n);
+  for (const n of ['list_my_activities', 'list_regular_activities', 'list_day_templates']) assert.equal(hint(n, 'readOnlyHint'), true, n);
   for (const n of ['delete_regular_activity', 'delete_day_template', 'update_activity']) assert.equal(hint(n, 'destructiveHint'), true, n);
   for (const n of ['add_regular_activity', 'apply_day_template', 'save_day_as_template']) {
     assert.equal(hint(n, 'readOnlyHint'), false, n);
@@ -49,11 +49,12 @@ test('favourite activities are listed with both energy figures and confirmed whe
     listFavoriteActivities: async () => [{ id: 'a'.repeat(16), title: 'Test plavání', category: 'Plavání', kcalPerKgPerMinute: 0.15, kcalPerMinute: 12.13 }],
     setFavoriteActivity: async (...a: unknown[]) => ((asked = a), { confirmed: true }),
   });
-  const list = await call(tools, 'list_favorite_activities');
-  assert.deepEqual(list.json.favorites[0], { activity_id: 'a'.repeat(16), title: 'Test plavání', category: 'Plavání', kcal_per_kg_per_minute: 0.15, kcal_per_minute_for_user: 12.13 });
-  assert.equal((await call(tools, 'add_favorite_activity', { activity_id: 'x'.repeat(16) })).json.confirmed, true);
+  const list = await call(tools, 'list_my_activities');
+  assert.equal(list.json.source, 'favorites');
+  assert.deepEqual(list.json.activities[0], { activity_id: 'a'.repeat(16), title: 'Test plavání', category: 'Plavání', kcal_per_kg_per_minute: 0.15, kcal_per_minute_for_user: 12.13 });
+  assert.equal((await call(tools, 'set_favorite_activity', { activity_id: 'x'.repeat(16), favorite: true })).json.confirmed, true);
   assert.deepEqual(asked, ['x'.repeat(16), true]);
-  await call(tools, 'remove_favorite_activity', { activity_id: 'x'.repeat(16) });
+  await call(tools, 'set_favorite_activity', { activity_id: 'x'.repeat(16), favorite: false });
   assert.deepEqual(asked, ['x'.repeat(16), false]);
 });
 
@@ -98,7 +99,7 @@ test('saving a template says when it cannot tell which one it created, and templ
   const saved = await call(tools, 'save_day_as_template', { date: '10.11.2026', title: 'Test' });
   assert.equal(saved.json.template, null);
   assert.match(saved.json.note, /list_day_templates/);
-  const c = await call(tools, 'get_day_template', { template_id: 'a'.repeat(32) });
+  const c = await call(tools, 'list_day_templates', { template_id: 'a'.repeat(32) });
   assert.deepEqual(c.json.meals[0].items[0], { title: 'okurka', amount: '10 g', kind: 'food' });
   assert.deepEqual(c.json.notes, ['n']);
 });
@@ -142,7 +143,6 @@ test('a recipe edit is shown with the site\'s read-back, and unconfirmed edits c
 test('the tools that edit or log say what they change, and the recipe tools are destructive', () => {
   const tools = register({});
   const hint = (n: string, k: string) => tools.get(n)!.config.annotations?.[k];
-  assert.equal(hint('list_common_activities', 'readOnlyHint'), true);
   for (const n of ['update_meal', 'change_meal_ingredients']) assert.equal(hint(n, 'destructiveHint'), true, n);
   for (const n of ['log_custom_food', 'log_custom_activity']) {
     assert.equal(hint(n, 'idempotentHint'), false, n);

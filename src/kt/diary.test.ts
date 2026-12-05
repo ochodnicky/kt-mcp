@@ -398,15 +398,19 @@ test('getDiaryRange aborts when the session cannot be re-established mid-range',
     if (url.pathname === '/login/create') return loginOk();
     return diaryDate(url) === '09.11.2026' ? json(envelope(payloadFor('09.11.2026', true))) : toLogin();
   });
-  await assert.rejects(client().getDiaryRange('09.11.2026', '13.11.2026'), KtAuthError);
-  // login, day 1, day 2 (redirected), re-login, day 2 again (redirected) — and nothing for days 3–5.
-  assert.deepEqual(calls, [
-    '/login/create',
-    '/user/diary/09.11.2026/get',
-    '/user/diary/10.11.2026/get',
-    '/login/create',
-    '/user/diary/10.11.2026/get',
-  ]);
+  await assert.rejects(client().getDiaryRange('09.11.2026', '18.11.2026'), KtAuthError);
+  // Days are read a few at a time (RANGE_CONCURRENCY = 4): the first window and
+  // the day after the one that succeeded may start, but once the session is lost
+  // no further day is requested.
+  assert.equal(calls[0], '/login/create');
+  assert.equal(calls.filter(c => c === '/user/diary/09.11.2026/get').length, 1);
+  for (const later of ['14.11.2026', '15.11.2026', '16.11.2026', '17.11.2026', '18.11.2026']) {
+    assert.ok(!calls.includes(`/user/diary/${later}/get`), `${later} must not be requested after the login failed`);
+  }
+  // Each failing day is retried once after a re-login, never more.
+  for (const day of ['10.11.2026', '11.11.2026', '12.11.2026']) {
+    assert.ok(calls.filter(c => c === `/user/diary/${day}/get`).length <= 2, day);
+  }
 });
 
 test('getDiaryRange validates the range before logging in', async () => {

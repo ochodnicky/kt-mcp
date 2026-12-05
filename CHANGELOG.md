@@ -1,0 +1,137 @@
+# Changelog
+
+All notable changes to this project are documented here. The format follows
+[Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). While the version is
+0.x, a minor bump may change behaviour that clients rely on; such changes are
+listed under **Changed** with what to do about them.
+
+## [Unreleased]
+
+## [0.2.0] - 2026-12-05
+
+Brings the server up to MCP revision 2026-07-28 and the TypeScript SDK v2, and
+makes it behave well with Codex, Claude Code and ChatGPT as well as Claude.
+
+### Added
+
+- **MCP 2026-07-28.** Served through the SDK's `createMcpHandler`: stateless
+  per-request `_meta`, `server/discover`, `Mcp-Method` / `Mcp-Name` headers and
+  cache hints (`tools/list` and `prompts/list` may be cached for an hour).
+  Clients on 2025-11-25 and earlier, which still send `initialize`, are served
+  statelessly as before.
+- **Client ID Metadata Documents (CIMD).** A client can use the https URL of its
+  metadata document as `client_id` instead of registering; the authorization
+  server metadata advertises `client_id_metadata_document_supported`. The
+  document is fetched with SSRF guards: https and the default port only, every
+  resolved address must be public (checked in the socket's own DNS lookup), no
+  redirects, 5 kB and an overall 5 s limit. It must name itself and be a public
+  client. Concurrent lookups share one fetch, a refused document is not fetched
+  again for a minute, and a known client keeps working through a short outage
+  of its host (but not after its document stops validating).
+- `structuredContent` on every tool result (the same JSON stays in the text
+  block for clients that read only that).
+- `get_diary_range` takes `detail: "brief" | "full"`.
+- Every request to kaloricketabulky.cz has a 20 s time limit. A read-only tool
+  stops its requests when the client cancels the call or disconnects; a write is
+  never abandoned half-way, and after a timeout its error says the change may
+  have landed and should be checked.
+- RFC 9207 `iss` on the authorization response, `Content-Security-Policy`
+  (`frame-ancestors 'none'`) and `X-Frame-Options` on the consent page,
+  `GET /healthz` reports the version.
+- CORS (with preflight) on `/token`, `/register` and `/revoke` for
+  browser-hosted clients such as the MCP Inspector.
+- A body that is not valid JSON gets a JSON-RPC parse error instead of an HTML
+  error page.
+- `CHANGELOG.md`, and README instructions for connecting Claude Code and Codex.
+
+### Changed
+
+- **Tools merged, 59 → 54.** Pairs that did the same thing in two directions,
+  or the same read from two lists, are now one tool with a parameter. Only
+  tools of the same kind were merged, so every tool is still either read-only
+  or a write. Anything that calls the old names (the server's own prompts
+  are updated) must switch:
+
+  | Removed | Use instead |
+  |---|---|
+  | `add_favorite_food`, `remove_favorite_food` | `set_favorite_food` with `favorite: true` / `false` |
+  | `add_favorite_activity`, `remove_favorite_activity` | `set_favorite_activity` with `favorite: true` / `false` |
+  | `list_favorite_foods`, `list_common_foods` | `list_my_foods` with `source: "favorites"` (default) / `"frequent"`; `query` works for both |
+  | `list_favorite_activities`, `list_common_activities` | `list_my_activities` with `source: "favorites"` (default) / `"frequent"` |
+  | `get_day_template` | `list_day_templates` with `template_id` |
+
+  Results changed with them: `list_my_foods` returns `source` and `total`
+  (was `total_favorites`), and `list_my_activities` returns its list as
+  `activities` (was `favorites`).
+- The `log_favorite` prompt looks in the frequently logged foods too before
+  falling back to `search_food`.
+- **All tools carry all four annotations** (`readOnlyHint`,
+  `destructiveHint`, `idempotentHint`, `openWorldHint`). The five most used
+  read tools (`search_food`, `get_food_portions`, `get_food_nutrition`,
+  `list_my_meals`, `get_day_summary`) had none, so clients treated them as
+  writes and asked for approval on every food search. `openWorldHint` is now
+  `false` throughout: every tool works on one private account.
+- **`get_diary_range` returns brief entries by default** (title, quantity,
+  energy, protein, carbohydrate, fat). Pass `detail: "full"` for every nutrient,
+  as before. A 14-day range in full detail could exceed the 25 000-token tool
+  output limit of Claude Code.
+- Tool results are compact JSON instead of indented JSON, about a quarter fewer
+  tokens per call.
+- Date parameters publish the `dd.MM.yyyy` pattern in their JSON Schema, so a
+  wrong format is refused before the tool runs and the client sees the format
+  up front.
+- Range tools (`get_diary_range`, `get_balance_range`, `get_nutrient_ranking`,
+  `export_diary_csv`) fetch four days at a time instead of one; a timeout or a
+  lost login stops the whole range.
+- Shorter server instructions and tool descriptions (`update_goals`,
+  `log_meal`, `log_custom_food`, `get_goal_analysis`). With the merges the tool
+  list is about 59 000 characters instead of 64 000 (not counting the SDK's
+  `$schema` line per tool), and a test keeps it under 60 000.
+- Server info reports `title` and `websiteUrl`; its version follows `package.json`.
+- **TypeScript SDK v1 → v2**: `@modelcontextprotocol/sdk` is replaced by
+  `@modelcontextprotocol/server`, `/express`, `/node` (and `/client` for tests).
+  Input schemas are `z.object(...)`; Zod is now `^4.6.7`.
+- **Own OAuth authorization server.** SDK v2 moved the v1 authorization-server
+  helpers into a frozen, deprecated package, so `src/auth/router.ts` now
+  implements the endpoints itself, with the same behaviour plus CIMD.
+- **Tokens and DCR client secrets are stored as SHA-256 hashes** in
+  `oauth-state.json`. An existing state file is migrated on first start and
+  tokens issued before keep working; no reconnect is needed. (Rolling back to
+  0.1.0 afterwards means reconnecting, since 0.1.0 cannot read the hashes.)
+- Wrong passwords on the consent page are limited to 10 per 15 minutes per IP
+  (on top of the 100 requests per 15 minutes on `/authorize`).
+- Dynamic client registration is capped at 50 stored clients; the oldest
+  without a live token go first.
+- The consent page names the host it will redirect to, and says whether the
+  client's name is self-declared (DCR) or published by a domain (CIMD).
+
+### Fixed
+
+- Token revocation only revokes a token of the client that asks (RFC 7009).
+- A refresh may narrow its scopes but no longer silently ignores a request to
+  widen them; it is refused, and a refresh request with a bad scope or resource
+  no longer spends the refresh token.
+- A token request must repeat the `redirect_uri` its authorization request
+  named (RFC 6749 §4.1.3).
+- A login to kaloricketabulky.cz that times out says so, instead of a message
+  about a change that may have landed; parallel day reads no longer start extra
+  logins when the session expires mid-range.
+- Updated transitive dependencies with known vulnerabilities (`body-parser`,
+  `proxy-addr`, `qs`, `zod`).
+
+### Deprecated
+
+- Dynamic Client Registration (`POST /register`), following the 2026-07-28
+  revision. It keeps working for clients that have not moved to CIMD.
+
+## [0.1.0] - 2026-11-24
+
+First release: a self-hosted remote MCP server (Streamable HTTP, OAuth 2.1 with
+dynamic client registration) for the kaloricketabulky.cz diary, with 59 tools
+and 3 prompts for searching and logging food, recipes, activities, notes,
+weight, goals, statistics, measurements and day templates.
+
+[Unreleased]: https://github.com/stany9g/kt-mcp/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/stany9g/kt-mcp/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/stany9g/kt-mcp/releases/tag/v0.1.0

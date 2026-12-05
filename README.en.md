@@ -6,7 +6,7 @@ A self-hosted [MCP](https://modelcontextprotocol.io) server that connects an AI 
 
 You say *"I ate 3 eggs and a banana"* — the agent searches the Czech food database, picks the right portion unit, and writes the entries into your real diary. The official app stays the source of truth, so premium features keep working.
 
-Built and tested with **Claude** (desktop, mobile and web via a custom connector), but it speaks standard MCP over HTTPS with OAuth 2.1, so any agent that supports remote MCP servers can connect.
+Built and tested with **Claude** (desktop, mobile and web via a custom connector), but it speaks standard MCP over HTTPS with OAuth 2.1, so any agent that supports remote MCP servers can connect — Claude Code, Codex or ChatGPT, for example. The server speaks protocol revision **2026-07-28** (stateless requests, `server/discover`) and answers clients that still send `initialize` the old way (2025-11-25 and earlier).
 
 > ## Unofficial, and not affiliated with Dine4Fit
 >
@@ -29,7 +29,7 @@ Once connected, food logging stops being a chore of tapping through search scree
 
 - **Log by talking.** "I had a rohlík with ham and two eggs for breakfast." The agent searches, resolves natural portions (*kus (55 g)* instead of guessed grams) and logs each item under the right meal.
 
-- **Log your favourites.** "Add my favourite sourdough bread, two slices, for breakfast." The agent finds it among your favourite foods (`list_favorite_foods`), picks the portion and logs it after you confirm.
+- **Log your favourites.** "Add my favourite sourdough bread, two slices, for breakfast." The agent finds it among your favourite foods (`list_my_foods`), picks the portion and logs it after you confirm.
 
 - **Repeat yesterday.** "Copy yesterday's lunch to today." or "Copy all of yesterday to tomorrow."
 
@@ -69,10 +69,9 @@ Tools that **change the diary** are marked ✏️. The agent should call them on
 | `get_food_portions` | List a food's natural portion units (`kus (55 g)`, `velký kus (60 g)`) so "3 eggs" logs as three pieces rather than an estimated weight. |
 | `get_food_nutrition` | Calories and macros for a quantity, scaled by the site itself. Read-only. |
 | `log_food` ✏️ | Write an eating record into the diary. |
-| `list_favorite_foods` | Favourite foods, optionally filtered by name (accents and case ignored). The id works with `get_food_portions` and `log_food`. Read-only. |
-| `list_common_foods` | The foods you log most often. Read-only. |
+| `list_my_foods` | Favourite foods (`source: "favorites"`, the default) or the foods you log most often (`"frequent"`), optionally filtered by name (accents and case ignored). The id works with `get_food_portions` and `log_food`. Read-only. |
 | `log_custom_food` ✏️ | Log a food **you describe yourself** with a name and energy (a restaurant dish, a value off a label), optionally with grams of nutrients. It is a one-off line: it is not added to the database or the favourites and cannot be searched later. Energy is in kcal; if your diary works in kJ the tool refuses a kcal figure and says which unit to use, so kcal is never stored as kJ. If the food exists in the database, use `search_food` and `log_food`. |
-| `add_favorite_food` ✏️ / `remove_favorite_food` ✏️ | Mark / unmark a food as a favourite and confirm the result. Touches no entries. |
+| `set_favorite_food` ✏️ | Mark (`favorite: true`) / unmark (`false`) a food as a favourite and confirm the result. Touches no entries. |
 
 ### What I ate (reading)
 
@@ -106,15 +105,14 @@ Tools that **change the diary** are marked ✏️. The agent should call them on
 
 | Tool | Purpose |
 |---|---|
-| `list_favorite_activities` | Favourite activities with kcal per kg per minute and kcal per minute for your current weight. The `activity_id` works with `log_activity`. Read-only. |
-| `list_common_activities` | The activities you log most often. Read-only. The site's list stays empty until use fills it; the shape of a non-empty list could not be checked during development. |
+| `list_my_activities` | Favourite activities (the default; with kcal per kg per minute and kcal per minute for your current weight) or the ones you log most often (`source: "frequent"`; the site's list stays empty until use fills it, and the shape of a non-empty list could not be checked during development). The `activity_id` works with `log_activity`. Read-only. |
 | `log_custom_activity` ✏️ | Log an activity **you describe yourself** with a name, a duration in minutes and the energy burned (a class, a match). One-off, not added to the catalogue. The same energy-unit check as for a custom food. If the activity exists in the catalogue, use `search_activity` and `log_activity`, where the site computes the energy from your weight. |
-| `add_favorite_activity` ✏️ / `remove_favorite_activity` ✏️ | Add an activity to the favourites or remove it, and confirm the result. Diary entries are untouched. |
+| `set_favorite_activity` ✏️ | Add an activity to the favourites or remove it, and confirm the result. Diary entries are untouched. |
 | `list_regular_activities` | The weekly routine: activities the site repeats on chosen weekdays. Each weekday has its own `regular_activity_id`. Read-only. |
 | `add_regular_activity` ✏️ | Add an activity to the weekly routine on chosen weekdays (in minutes). This is a **standing change**: the site counts it on those weekdays from now on, so it changes the energy picture of every such day. With a flat activity allowance set (activity level above sedentary) it can count twice. The same activity is not added twice on a weekday. |
 | `delete_regular_activity` ✏️ | Delete one weekday of the routine. It only accepts an id the site has just listed. Activities already logged in the diary are untouched. |
 | `update_activity` ✏️ | Change the duration of a logged activity (in minutes); the site recomputes the energy. Activities measured in hours only. Activities synced from a watch or phone usually cannot be edited. |
-| `list_day_templates` / `get_day_template` | Saved day templates ("My diaries") and their contents per meal, with notes. Read-only. |
+| `list_day_templates` | Saved day templates ("My diaries"); with `template_id`, one template's contents per meal, with notes. Read-only. |
 | `save_day_as_template` ✏️ | Save the foods of a chosen day as a new template (optionally with its notes). Activities cannot be saved in a template. A second call makes a second template. |
 | `apply_day_template` ✏️ | Write a template into 1–7 days. Lines are **added** to the day, so using it twice, or on a day that already has food, duplicates them. The result compares the number of entries of each day before and after. |
 | `delete_day_template` ✏️ | Delete a saved template. Days it was written to earlier are untouched. |
@@ -172,7 +170,7 @@ Clients that support MCP prompts offer these as ready-made shortcuts:
 
 | You say | The agent uses |
 |---|---|
-| "Add my favourite sourdough bread, two slices, for breakfast." | `list_favorite_foods` → `get_food_portions` → `log_food` |
+| "Add my favourite sourdough bread, two slices, for breakfast." | `list_my_foods` → `get_food_portions` → `log_food` |
 | "Which foods gave me the most protein over the last week?" | `get_nutrient_ranking` |
 | "What is my carrot cake made of, and how much protein does it have?" | `list_my_meals` → `get_meal_details` |
 | "How much protein do I still need today?" | `get_day_balance` |
@@ -195,9 +193,9 @@ Clients that support MCP prompts offer these as ready-made shortcuts:
 | "What have I eaten today so far?" | `get_day_entries` |
 | "What did I eat last week?" | `get_diary_range` (up to 14 days at a time) |
 | "How am I doing against today's protein, carb and fat goals?" | `get_day_balance` |
-| "What do I log most often?" | `list_common_foods` |
-| "Add skyr to my favourites." | `search_food` → `add_favorite_food` |
-| "Remove it from my favourites." | `list_favorite_foods` → `remove_favorite_food` |
+| "What do I log most often?" | `list_my_foods` (`source: "frequent"`) |
+| "Add skyr to my favourites." | `search_food` → `set_favorite_food` |
+| "Remove it from my favourites." | `list_my_foods` → `set_favorite_food` (`favorite: false`) |
 | "Copy all of yesterday to tomorrow." | `copy_day` |
 | "Save this recipe from the photo as a meal." | `search_food` → `create_meal` |
 | "Log my carrot cake for dinner." | `list_my_meals` → `log_meal` |
@@ -224,19 +222,19 @@ Clients that support MCP prompts offer these as ready-made shortcuts:
 | "Move dinner from today to tomorrow." | `get_day_entries` → `move_diary_entry` with `to_date` |
 | "Find a dinner under 500 kcal per 100 g with at least 10 g of protein." | `search_recipes` |
 | "How is that recipe made, and how many kcal per portion?" | `get_recipe` |
-| "What do I usually exercise?" | `list_common_activities` |
+| "What do I usually exercise?" | `list_my_activities` (`source: "frequent"`) |
 | "I had a schnitzel with potatoes in a restaurant, about 900 kcal and 40 g of protein." | `log_custom_food` |
 | "Log an hour of dancing, my watch showed 380 kcal." | `log_custom_activity` |
 | "Rename that recipe to Quick soup and make it 4 portions." | `list_my_meals` → `update_meal` |
 | "In that soup use 200 g of celery instead of the carrot." | `list_my_meals` → `get_meal_details` → `change_meal_ingredients` |
-| "Log my favourite swim for 45 minutes." | `list_favorite_activities` → `log_activity` |
-| "Add swimming to my favourite activities." | `search_activity` → `add_favorite_activity` |
+| "Log my favourite swim for 45 minutes." | `list_my_activities` → `log_activity` |
+| "Add swimming to my favourite activities." | `search_activity` → `set_favorite_activity` |
 | "Every Monday and Thursday I walk for 40 minutes." | `search_activity` → `add_regular_activity` (after confirmation) |
 | "What is in my weekly routine?" | `list_regular_activities` |
 | "Take the Monday swim out of my routine." | `list_regular_activities` → `delete_regular_activity` |
 | "That swim yesterday lasted 45 minutes, not 30." | `get_day_entries` → `update_activity` |
 | "Save today as a template called Usual day." | `save_day_as_template` |
-| "Write the template Usual day into tomorrow." | `list_day_templates` → `get_day_template` → `apply_day_template` |
+| "Write the template Usual day into tomorrow." | `list_day_templates` → `list_day_templates` (with `template_id`) → `apply_day_template` |
 | "Delete the template Usual day." | `list_day_templates` → `delete_day_template` (after confirmation) |
 
 ### How writes are guarded
@@ -254,7 +252,7 @@ Clients that support MCP prompts offer these as ready-made shortcuts:
 
 | Tool | Longest range |
 |---|---|
-| `get_diary_range` | 14 days (returns every entry) |
+| `get_diary_range` | 14 days (every entry, brief; `detail: "full"` for all nutrients) |
 | `export_diary_csv` | 31 days |
 | `get_nutrient_ranking`, `get_balance_range` | 90 days (aggregates only) |
 | `get_goal_analysis`, `get_hydration` | 366 days (the site computes it, in one request) |
@@ -262,7 +260,7 @@ Clients that support MCP prompts offer these as ready-made shortcuts:
 | `search_recipes` | 25 recipes per page |
 | `apply_day_template` | 7 days per call |
 
-Days are fetched one at a time. Days that are over are **kept in memory for 5 minutes**, so a repeated query over a long range is fast (30 days: ~3 s → ~0.2 s). Today and the future are never cached, every write made through this server empties the cache, and the reads that verify a write bypass it. A change made outside this server (in the app) can therefore take up to 5 minutes to show in past days.
+Days are fetched four at a time and every request to the site has a 20 s limit: when the site does not answer, the tool ends with a clear error instead of hanging, and a read-only tool also stops when the agent cancels the call. Writes are never abandoned half-way; after a timeout the error says the write may have landed and should be checked. Days that are over are **kept in memory for 5 minutes**, so a repeated query over a long range is fast (30 days: ~3 s → ~0.2 s). Today and the future are never cached, every write made through this server empties the cache, and the reads that verify a write bypass it. A change made outside this server (in the app) can therefore take up to 5 minutes to show in past days.
 
 ### Smoke test
 
@@ -322,7 +320,9 @@ You never create or copy a token by hand — OAuth does it for you:
    (`.env`). The kaloricketabulky.cz credentials stay on your server; the agent
    never sees them.
 2. In your agent you add the connector URL, `https://<your-host>/mcp`. The agent
-   registers itself with your server automatically (dynamic client registration).
+   introduces itself to your server: either by the URL of its metadata document
+   (Client ID Metadata Document, the recommended way, used by Claude and Codex)
+   or through dynamic client registration for older clients.
 3. A browser page opens — your server's consent screen. You type
    `MCP_AUTH_PASSWORD` once.
 4. Your server mints a unique, random access token and hands it to the agent,
@@ -400,7 +400,20 @@ Keep `docker-compose.yml` and `deploy/stack.yml` in sync — the first builds th
 ./scripts/verify-deployment.sh https://<your-host>
 ```
 
-**5. Connect your agent.** In Claude: Settings → Connectors → Add custom connector → enter `https://<your-host>/mcp`. The agent registers itself, opens the consent page, and you enter `MCP_AUTH_PASSWORD` once. Other MCP clients follow their own "add remote MCP server" flow with the same URL.
+**5. Connect your agent.** In Claude: Settings → Connectors → Add custom connector → enter `https://<your-host>/mcp`. The agent registers itself, opens the consent page, and you enter `MCP_AUTH_PASSWORD` once. Other MCP clients follow their own "add remote MCP server" flow with the same URL, for example:
+
+```bash
+# Claude Code
+claude mcp add --transport http kaloricketabulky https://<your-host>/mcp
+
+# Codex: add to ~/.codex/config.toml
+#   [mcp_servers.kaloricketabulky]
+#   url = "https://<your-host>/mcp"
+# then log in (the consent page opens):
+codex mcp login kaloricketabulky
+```
+
+Every tool carries `readOnlyHint` / `destructiveHint` annotations, so a client can run reads without asking and confirm writes (in Codex, for example, `default_tools_approval_mode = "writes"`).
 
 ### Changing the domain later
 
@@ -434,9 +447,11 @@ The server is its own OAuth 2.1 authorization server, implementing what the MCP 
 
 - `/.well-known/oauth-protected-resource/mcp` — RFC 9728 discovery
 - `/.well-known/oauth-authorization-server` — RFC 8414 discovery
-- `/authorize`, `/token`, `/register`, `/revoke` — authorization code + PKCE, dynamic client registration, refresh-token rotation
+- `/authorize`, `/token`, `/register`, `/revoke` — authorization code + PKCE (S256), refresh-token rotation, token revocation
+- **Client ID Metadata Documents**: the `client_id` can be the https URL of the client's metadata document, which the server fetches (https only, public addresses only — checked at connection time — no redirects, at most 5 kB and 5 s) and checks that it names itself and is a public client. Dynamic client registration (`/register`) stays for older clients, capped at 50 stored clients.
+- The authorization response carries `iss` (RFC 9207) and tokens are bound to the `/mcp` resource (RFC 8707).
 
-Access tokens live 30 days and are persisted to `/data` on a volume, so redeploying does not force you to reconnect.
+Access tokens live 30 days and are persisted to `/data` on a volume, so redeploying does not force you to reconnect. The state file stores only their SHA-256 hashes, so a leaked file does not leak working tokens. A state file from an older version is converted at startup and tokens issued before keep working.
 
 ### What the passphrase protects
 
@@ -449,11 +464,11 @@ public endpoint exposes a credential, and no verb or path variation reaches the
 tools without a token.
 
 Two things are public by design and safe to be so: OAuth discovery documents
-(the spec requires them) and dynamic client registration. Registering a client
+(the spec requires them) and client registration (metadata documents and dynamic registration). Registering a client
 gets an attacker no further — they still cannot obtain a token without the
 passphrase.
 
-Brute force is bounded by a 100-requests-per-15-minutes limit on `/authorize`.
+Brute force is bounded by limits of 10 wrong passwords and 100 requests per 15 minutes on `/authorize`.
 That limiter keys on client IP, so nginx **overwrites** `X-Forwarded-For` with
 Cloudflare's verified `CF-Connecting-IP` and the app trusts exactly one proxy
 hop. Appending to a caller-supplied header instead — or setting
@@ -463,8 +478,10 @@ removes the limit entirely.
 Residual risks worth knowing: anyone holding the passphrase has full access;
 tokens cannot be revoked individually short of deleting `/data/oauth-state.json`;
 and because client registration is open, a phishing link to the consent page
-could capture the passphrase if you typed it there — check the client name shown
-on the form before authorizing.
+could capture the passphrase if you typed it there — before authorizing, check
+the client and above all the address the form will send you to (the page shows
+it). A dynamically registered client's name is whatever it declared; for a
+client with a metadata document the page shows the domain that publishes it.
 
 ## Caveats
 
