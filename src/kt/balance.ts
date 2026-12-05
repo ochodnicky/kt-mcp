@@ -26,6 +26,8 @@ export interface BalanceSummary {
   energyUnit: string | null;
   averageIntake: number | null;
   averageOutput: number | null;
+  outputDays: number;
+  netBalanceDays: number;
   /** Mean of intake − output; negative means a deficit. */
   averageNetBalance: number | null;
   nutrients: NutrientAverage[];
@@ -65,6 +67,8 @@ export function summarizeBalances(outcomes: BalanceOutcome[]): BalanceSummary {
     energyUnit: logged[0]?.energyUnit ?? null,
     averageIntake: mean(known(logged.map(b => b.intake))),
     averageOutput: mean(known(logged.map(b => b.output))),
+    outputDays: known(logged.map(b => b.output)).length,
+    netBalanceDays: known(logged.map(b => b.netBalance)).length,
     averageNetBalance: mean(known(logged.map(b => b.netBalance))),
     nutrients: [...byKey.values()].map(e => ({
       code: e.code,

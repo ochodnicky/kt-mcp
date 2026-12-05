@@ -8,7 +8,8 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client';
 import { McpServer } from '@modelcontextprotocol/server';
-import type { KtClient } from '../kt/client.js';
+import { parseDayBalance, type KtClient } from '../kt/client.js';
+import { balancePayload } from '../kt/testkit.js';
 import { registerPrompts } from './prompts.js';
 import { registerTools } from './tools.js';
 
@@ -237,4 +238,38 @@ test('results carry structuredContent and the same JSON, compact, as text', asyn
   const result = (await client.callTool({ name: 'search_food', arguments: { query: 'vejce' } })) as { content: Array<{ text: string }>; structuredContent?: unknown };
   assert.deepEqual(result.structuredContent, JSON.parse(result.content[0]!.text));
   assert.ok(!result.content[0]!.text.includes('\n'), 'the text copy is compact JSON');
+});
+
+
+test('fixed targets and mixed ranges retain goals without inventing expenditure through MCP', async () => {
+  const fixedPayload = balancePayload();
+  fixedPayload.balance.energyIntakeMaintenance = '';
+  const fixed = parseDayBalance(fixedPayload, '10.11.2026');
+  const known = parseDayBalance(balancePayload(), '11.11.2026');
+  const client = await connect({
+    getDayBalance: async () => fixed,
+    getBalanceRange: async () => [
+      { date: fixed.date, status: 'ok', balance: fixed },
+      { date: known.date, status: 'ok', balance: known },
+    ],
+  });
+  const call = async (name: string, args: Record<string, string>) => {
+    const result = await client.callTool({ name, arguments: args }) as { content: Array<{ text: string }>; isError?: boolean };
+    assert.notEqual(result.isError, true);
+    return JSON.parse(result.content[0]?.text ?? 'null');
+  };
+  const day = await call('get_day_balance', { date: fixed.date });
+  assert.equal(day.output, null);
+  assert.equal(day.net_balance, null);
+  assert.equal(day.target, 2000);
+  assert.equal(day.remaining, 200);
+  const range = await call('get_balance_range', { from: fixed.date, to: known.date });
+  assert.equal(range.per_day[0].remaining, 200);
+  assert.equal(range.per_day[0].output, null);
+  assert.equal(range.averages_over_logged_days.output, 2500);
+  assert.equal(range.averages_over_logged_days.net_balance, -700);
+  assert.equal(range.averages_over_logged_days.output_days, 1);
+  assert.equal(range.averages_over_logged_days.net_balance_days, 1);
+  assert.equal(range.days.logged, 2);
+  await client.close();
 });
