@@ -8,6 +8,15 @@ listed under **Changed** with what to do about them.
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-05
+
+### Fixed
+
+- Return null for energy output and net balance when maintenance intake is
+  unavailable, while preserving the target and remaining intake.
+- Include remaining intake for each day in `get_balance_range` and the number
+  of logged days contributing to the output and net balance averages.
+
 ## [0.2.0] - 2026-12-05
 
 Brings the server up to MCP revision 2026-07-28 and the TypeScript SDK v2, and
@@ -132,6 +141,7 @@ dynamic client registration) for the kaloricketabulky.cz diary, with 59 tools
 and 3 prompts for searching and logging food, recipes, activities, notes,
 weight, goals, statistics, measurements and day templates.
 
-[Unreleased]: https://github.com/stany9g/kt-mcp/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/stany9g/kt-mcp/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/stany9g/kt-mcp/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/stany9g/kt-mcp/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/stany9g/kt-mcp/releases/tag/v0.1.0
