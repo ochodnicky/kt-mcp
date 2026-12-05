@@ -6,7 +6,7 @@
 import { NO_EXTRA_NUTRIENTS } from '../kt/testkit.js';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { KtAuthError, type DayOutcome, type DiaryDay, type KtClient, todayCzech } from '../kt/client.js';
 import type { Goals } from '../kt/goals.js';
 import { shiftDate } from '../kt/util.js';
@@ -273,10 +273,8 @@ const NEW_TOOLS = [
   'get_balance_range',
   'get_weight_history',
   'log_weight',
-  'list_favorite_foods',
-  'list_common_foods',
-  'add_favorite_food',
-  'remove_favorite_food',
+  'list_my_foods',
+  'set_favorite_food',
   'search_activity',
   'log_activity',
   'delete_activity',
@@ -290,7 +288,7 @@ const NEW_TOOLS = [
 test('every new tool is registered, with the right read-only / destructive hints', () => {
   const tools = register({});
   for (const name of NEW_TOOLS) assert.ok(tools.has(name), name);
-  const readOnly = ['get_meal_details', 'get_day_balance', 'get_balance_range', 'get_weight_history', 'list_favorite_foods', 'list_common_foods', 'search_activity', 'export_diary_csv'];
+  const readOnly = ['get_meal_details', 'get_day_balance', 'get_balance_range', 'get_weight_history', 'list_my_foods', 'search_activity', 'export_diary_csv'];
   for (const name of readOnly) assert.equal(tools.get(name)?.config.annotations?.['readOnlyHint'], true, name);
   const destructive = ['log_weight', 'delete_activity', 'delete_diary_note'];
   for (const name of destructive) assert.equal(tools.get(name)?.config.annotations?.['destructiveHint'], true, name);
@@ -301,21 +299,27 @@ test('every new tool is registered, with the right read-only / destructive hints
   }
 });
 
-test('list_favorite_foods filters by name ignoring accents and case, and hints at search_food when nothing matches', async () => {
+test('list_my_foods filters by name ignoring accents and case, and hints at the other list and search_food when nothing matches', async () => {
   const tools = register({
     listFavoriteFoods: async () => [
       { id: 'f1', title: 'Kvasový chléb Authentic' },
       { id: 'f2', title: 'Bio kefír' },
     ],
+    listCommonFoods: async () => [{ id: 'f3', title: 'Banán' }],
   });
-  const hit = await parse(tools.get('list_favorite_foods')!.handler({ query: 'KVASOVY chleb' }));
+  const hit = await parse(tools.get('list_my_foods')!.handler({ query: 'KVASOVY chleb' }));
   assert.deepEqual(hit.matches, [{ food_id: 'f1', title: 'Kvasový chléb Authentic' }]);
-  assert.equal(hit.total_favorites, 2);
-  const none = await parse(tools.get('list_favorite_foods')!.handler({ query: 'pizza' }));
+  assert.equal(hit.source, 'favorites');
+  assert.equal(hit.total, 2);
+  const none = await parse(tools.get('list_my_foods')!.handler({ query: 'pizza' }));
   assert.deepEqual(none.matches, []);
+  assert.match(none.hint, /frequent/);
   assert.match(none.hint, /search_food/);
-  const all = await parse(tools.get('list_favorite_foods')!.handler({}));
+  const all = await parse(tools.get('list_my_foods')!.handler({}));
   assert.equal(all.matches.length, 2);
+  const frequent = await parse(tools.get('list_my_foods')!.handler({ source: 'frequent', query: 'banan' }));
+  assert.equal(frequent.source, 'frequent');
+  assert.deepEqual(frequent.matches, [{ food_id: 'f3', title: 'Banán' }]);
 });
 
 test('get_day_balance and get_balance_range present the balance with averages and failed days', async () => {
@@ -438,8 +442,8 @@ test('the diary-changing tools pass their arguments through and report what happ
   assert.equal(cd.completed, false);
   assert.equal(cd.failed.meal, 'Večeře');
 
-  await parse(h('add_favorite_food')({ food_id: 'f9' }));
-  await parse(h('remove_favorite_food')({ food_id: 'f9' }));
+  await parse(h('set_favorite_food')({ food_id: 'f9', favorite: true }));
+  await parse(h('set_favorite_food')({ food_id: 'f9', favorite: false }));
   assert.equal(calls['fav+'], 'f9');
   assert.equal(calls['fav-'], 'f9');
 });
@@ -478,7 +482,7 @@ test('the prompts are registered and build sensible instructions', async () => {
   assert.match(defaults, new RegExp(todayCzech().replace(/\./g, '\\.')));
 
   const fav = prompts.get('log_favorite')!.handler({ food: 'kvasový chléb', amount: '2 plátky' }).messages[0]!.content.text;
-  assert.match(fav, /list_favorite_foods with query "kvasový chléb"/);
+  assert.match(fav, /list_my_foods with query "kvasový chléb"/);
   assert.match(fav, /after I confirm/);
   assert.match(fav, /2 plátky/);
 

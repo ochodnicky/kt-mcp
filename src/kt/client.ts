@@ -49,7 +49,7 @@ import {
   parseRecipeSearch,
   parseRecipeTags,
 } from './recipes.js';
-import { KtAuthError, KtError, isRecord, parseCzechNumber, pragueDate, shiftDate } from './util.js';
+import { KtAuthError, KtError, KtTimeoutError, currentCallContext, isFatal, outsideCallContext, isRecord, mapLimit, parseCzechNumber, pragueDate, shiftDate } from './util.js';
 
 export { KtAuthError, KtError, parseCzechNumber, pragueDate };
 
@@ -784,7 +784,15 @@ function collectNotes(day: DiaryDay): NoteWithMeal[] {
 export interface KtCredentials {
   email: string;
   password: string;
+  /** Per-request time limit in milliseconds. Defaults to REQUEST_TIMEOUT_MS. */
+  requestTimeoutMs?: number;
 }
+
+/** How long one request to the site may take before it is abandoned. */
+export const REQUEST_TIMEOUT_MS = 20_000;
+
+/** How many days of a range are fetched at once. Low enough to stay polite to the site. */
+export const RANGE_CONCURRENCY = 4;
 
 export class KtClient {
   private cookie: string | null = null;
@@ -813,7 +821,7 @@ export class KtClient {
 
   private async request(
     path: string,
-    init: { method?: string; body?: unknown } = {},
+    init: { method?: string; body?: unknown; login?: boolean } = {},
   ): Promise<{ status: number; redirectedToLogin: boolean; text: string }> {
     const headers: Record<string, string> = {
       'User-Agent': UA,
@@ -822,12 +830,37 @@ export class KtClient {
     if (this.cookie) headers['Cookie'] = this.cookie;
     if (init.body !== undefined) headers['Content-Type'] = 'application/json';
 
-    const response = await fetch(BASE + path, {
-      method: init.method ?? 'GET',
-      headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
-      redirect: 'manual',
-    });
+    const method = init.method ?? 'GET';
+    const timeoutMs = this.credentials.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
+    const context = currentCallContext();
+    const caller = context?.signal;
+    const signal = caller ? AbortSignal.any([caller, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs);
+    let response: Response;
+    let text: string;
+    try {
+      response = await fetch(BASE + path, {
+        method,
+        headers,
+        body: init.body === undefined ? undefined : JSON.stringify(init.body),
+        redirect: 'manual',
+        signal,
+      });
+      text = await response.text();
+    } catch (error) {
+      if (signal.aborted) {
+        const reason = caller?.aborted ? 'the call was cancelled' : `the site did not answer within ${Math.round(timeoutMs / 1000)} s`;
+        const where = path.split('?')[0];
+        throw new KtTimeoutError(
+          init.login
+            ? `Logging in to kaloricketabulky.cz failed: ${reason}. Nothing was changed; try again later.`
+            : context?.readOnly
+            ? `${where}: ${reason}. Nothing was changed; try again later or with a shorter date range.`
+            : `${where}: ${reason}. If this was a change, it may or may not have been saved — check (for example with get_day_entries) before trying again.`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
 
     // Capture a rotated session cookie whenever the site issues one.
     const setCookie = response.headers.getSetCookie?.() ?? [];
@@ -838,7 +871,7 @@ export class KtClient {
     const location = response.headers.get('location') ?? '';
     const redirectedToLogin = response.status >= 300 && response.status < 400 && location.includes('/login');
 
-    return { status: response.status, redirectedToLogin, text: await response.text() };
+    return { status: response.status, redirectedToLogin, text };
   }
 
   private parseEnvelope(text: string, context: string): unknown {
@@ -864,22 +897,25 @@ export class KtClient {
   /** Logs in, reusing an in-flight attempt so concurrent tool calls don't stampede. */
   private async login(): Promise<void> {
     if (this.loginInFlight) return this.loginInFlight;
-    this.loginInFlight = (async () => {
+    // Shared by every concurrent call, so no single caller's cancel may abort it.
+    this.loginInFlight = outsideCallContext(async () => {
       try {
         this.cookie = null;
         const passwordHash = createHash('md5').update(this.credentials.password).digest('hex');
         const { text } = await this.request('/login/create?format=json', {
           method: 'POST',
           body: { email: this.credentials.email, password: passwordHash },
+          login: true,
         });
         this.parseEnvelope(text, 'login');
         if (!this.cookie) throw new KtError('login succeeded but no session cookie was issued');
       } catch (error) {
         // Tagged so loops over many requests can stop at the first login failure.
-        if (error instanceof KtAuthError) throw error;
+        // A timeout keeps its own type (also fatal for a range) and its "nothing was changed" wording.
+        if (error instanceof KtAuthError || error instanceof KtTimeoutError) throw error;
         throw new KtAuthError(error instanceof Error ? error.message : String(error), { cause: error });
       }
-    })().finally(() => {
+    }).finally(() => {
       this.loginInFlight = null;
     });
     return this.loginInFlight;
@@ -891,9 +927,14 @@ export class KtClient {
     init: { method?: string; body?: unknown } = {},
   ): Promise<unknown> {
     if (!this.cookie) await this.login();
+    const sessionUsed = this.cookie;
     let result = await this.request(path, init);
     if (result.redirectedToLogin) {
-      await this.login();
+      // With several days read in parallel, another request may already have
+      // logged in again while this one was in flight: then retry on that
+      // session instead of starting yet another login (which would clear it).
+      if (this.loginInFlight) await this.loginInFlight;
+      else if (this.cookie === null || this.cookie === sessionUsed) await this.login();
       result = await this.request(path, init);
       if (result.redirectedToLogin) throw new KtAuthError(`${path}: still unauthenticated after re-login`);
     }
@@ -1051,23 +1092,24 @@ export class KtClient {
   }
 
   /**
-   * getDayEntries for every day from `from` to `to`, both included, one day at
-   * a time. A day that fails to load is reported as such and the rest carry
-   * on; a login failure aborts the whole range, since every remaining day
-   * would only repeat it.
+   * getDayEntries for every day from `from` to `to`, both included, a few days
+   * at a time (RANGE_CONCURRENCY), in date order. A day that fails to load is
+   * reported as such and the rest carry on; a login failure or a timeout aborts
+   * the whole range, since every remaining day would only repeat it.
    */
   async getDiaryRange(from: string, to: string, maxDays = MAX_RANGE_DAYS): Promise<DayOutcome[]> {
-    const outcomes: DayOutcome[] = [];
-    for (const date of enumerateDays(from, to, maxDays)) {
+    const days = enumerateDays(from, to, maxDays);
+    // Logging in first means the parallel day reads share one session instead of racing to create it.
+    if (!this.cookie && days.length > 1) await this.login();
+    return mapLimit(days, RANGE_CONCURRENCY, async (date): Promise<DayOutcome> => {
       try {
         const day = await this.getDayEntries(date);
-        outcomes.push({ date, status: day.entryCount === 0 ? 'empty' : 'filled', day });
+        return { date, status: day.entryCount === 0 ? 'empty' : 'filled', day };
       } catch (error) {
-        if (error instanceof KtAuthError) throw error;
-        outcomes.push({ date, status: 'error', error: error instanceof Error ? error.message : String(error) });
+        if (isFatal(error)) throw error;
+        return { date, status: 'error', error: error instanceof Error ? error.message : String(error) };
       }
-    }
-    return outcomes;
+    });
   }
 
   // ---------------------------------------------------------------------
@@ -1181,18 +1223,18 @@ export class KtClient {
     return balance;
   }
 
-  /** getDayBalance for every day in a range, one at a time; a day that fails is reported, a login failure aborts. */
+  /** getDayBalance for every day in a range, a few at a time; a day that fails is reported, a login failure or timeout aborts. */
   async getBalanceRange(from: string, to: string, maxDays = MAX_LONG_RANGE_DAYS): Promise<BalanceOutcome[]> {
-    const outcomes: BalanceOutcome[] = [];
-    for (const date of enumerateDays(from, to, maxDays)) {
+    const days = enumerateDays(from, to, maxDays);
+    if (!this.cookie && days.length > 1) await this.login();
+    return mapLimit(days, RANGE_CONCURRENCY, async (date): Promise<BalanceOutcome> => {
       try {
-        outcomes.push({ date, status: 'ok', balance: await this.getDayBalance(date) });
+        return { date, status: 'ok', balance: await this.getDayBalance(date) };
       } catch (error) {
-        if (error instanceof KtAuthError) throw error;
-        outcomes.push({ date, status: 'error', error: error instanceof Error ? error.message : String(error) });
+        if (isFatal(error)) throw error;
+        return { date, status: 'error', error: error instanceof Error ? error.message : String(error) };
       }
-    }
-    return outcomes;
+    });
   }
 
   /** Weight records the site lists for the month around a day, plus the current weight and target. */

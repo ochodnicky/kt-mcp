@@ -5,7 +5,7 @@
 
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
-import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 import type { DiaryDay, KtClient } from '../kt/client.js';
 import { NO_EXTRA_NUTRIENTS } from '../kt/testkit.js';
 import { registerTools } from './tools.js';

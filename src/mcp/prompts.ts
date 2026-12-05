@@ -5,7 +5,8 @@
  */
 
 import { z } from 'zod';
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { czDate } from './schema.js';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { assertCalendarDate, todayCzech } from '../kt/client.js';
 import { shiftDate } from '../kt/util.js';
 
@@ -17,10 +18,10 @@ export function registerPrompts(server: McpServer): void {
     {
       title: 'Weekly nutrition review',
       description: 'Review a stretch of days (default: the last 7 including today): energy in and out, protein against goal, top protein sources and weight trend.',
-      argsSchema: {
-        from: z.string().optional().describe('First day, dd.MM.yyyy. Defaults to 6 days before "to".'),
-        to: z.string().optional().describe('Last day, dd.MM.yyyy. Defaults to today.'),
-      },
+      argsSchema: z.object({
+        from: czDate().optional().describe('First day, dd.MM.yyyy. Defaults to 6 days before "to".'),
+        to: czDate().optional().describe('Last day, dd.MM.yyyy. Defaults to today.'),
+      }),
     },
     ({ from, to }) => {
       const end = to ? assertCalendarDate(to) : todayCzech();
@@ -42,9 +43,9 @@ export function registerPrompts(server: McpServer): void {
     {
       title: 'Why is my weight not moving?',
       description: 'Look at the goals, the energy balance and the weight trend of the last weeks, find the likely reason weight is stuck and propose a change to the goals (nothing is changed without my agreement).',
-      argsSchema: {
+      argsSchema: z.object({
         weeks: z.string().optional().describe('How many weeks to look back, 2–12. Defaults to 4.'),
-      },
+      }),
     },
     ({ weeks }) => {
       const w = Math.min(12, Math.max(2, Number.parseInt(weeks ?? '4', 10) || 4));
@@ -65,18 +66,18 @@ export function registerPrompts(server: McpServer): void {
     'log_favorite',
     {
       title: 'Log a favourite food',
-      description: 'Log one of my favourite foods (found by name in my favourites) into the diary.',
-      argsSchema: {
+      description: 'Log one of my favourite (or most-logged) foods, found by name, into the diary.',
+      argsSchema: z.object({
         food: z.string().describe('Part of the favourite food\'s name, e.g. "kvasový chléb".'),
         amount: z.string().optional().describe('How much, e.g. "2 slices" or "80 g". If omitted, ask me.'),
         meal: z.string().optional().describe('Which meal, e.g. "snídaně". If omitted, ask me.'),
-        date: z.string().optional().describe('dd.MM.yyyy. Defaults to today.'),
-      },
+        date: czDate().optional().describe('dd.MM.yyyy. Defaults to today.'),
+      }),
     },
     ({ food, amount, meal, date }) =>
       text(
         `Add my favourite "${food}" to my kaloricketabulky.cz diary.\n\n` +
-          `1. Call list_favorite_foods with query "${food}". If there are several matches, show them and ask which one I mean. If there are none, say so and offer search_food.\n` +
+          `1. Call list_my_foods with query "${food}". If there are several matches, show them and ask which one I mean. If there are none, try list_my_foods with source "frequent", then search_food, and tell me which list it came from.\n` +
           `2. Call get_food_portions for the chosen food_id, so a count like "2 slices" is logged as portions, not guessed grams.\n` +
           `3. Amount: ${amount ?? 'not given — ask me'}. Meal: ${meal ?? 'not given — ask me'}. Date: ${date ?? 'today'}.\n` +
           `4. Tell me the food, amount, meal and date you are about to log, and call log_food only after I confirm.`,
