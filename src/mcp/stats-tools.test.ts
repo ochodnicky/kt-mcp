@@ -266,3 +266,64 @@ test('save_recipe says so when the new copy could not be identified', async () =
   assert.equal(json.meal_id, null);
   assert.match(json.note, /list_my_meals before saving again/);
 });
+
+const sampleEntry = (id: string, raw: string, energy: number) => ({
+  id,
+  title: 'Domácí pizza',
+  kind: 'recipe' as const,
+  quantity: { raw, count: null, label: null, unitSize: null, unitSizeUnit: null, total: null, totalUnit: null },
+  energy,
+  energyUnit: 'kcal',
+  nutrients: { protein: null, carbohydrate: null, fat: null, fibre: null, sugar: null, saturatedFat: null, salt: null, calcium: null, cholesterol: null, sodium: null, transFat: null, monounsaturatedFat: null, polyunsaturatedFat: null, alcohol: null },
+});
+
+test('get_recipe_entry and update_recipe_entry map their arguments, and the update reports before, after and what was asked', async () => {
+  let got: unknown;
+  let updated: unknown;
+  const tools = register({
+    getRecipeEntry: async (a: unknown) => (
+      (got = a),
+      { date: '10.11.2026', meal: 'Oběd', entry: sampleEntry('line1', '50%', 900), recipeId: 'm'.repeat(32), totalAmount: 450, ingredients: [{ id: 'f1', title: 'mouka', amount: 250, unit: 'g' as const, energy: 400, energyUnit: 'kcal' }] }
+    ),
+    updateRecipeEntry: async (a: unknown) => (
+      (updated = a),
+      { date: '10.11.2026', meal: 'Oběd', before: sampleEntry('line1', '50%', 900), after: sampleEntry('line1', '100%', 1800), change: { kind: 'percent' as const, value: 100 } }
+    ),
+  });
+  const g = await call(tools, 'get_recipe_entry', { date: '10.11.2026', entry_id: 'line1' });
+  assert.deepEqual(got, { date: '10.11.2026', entryId: 'line1' });
+  assert.deepEqual([g.json.recipe_id, g.json.total_amount, g.json.ingredients[0]], ['m'.repeat(32), 450, { ingredient_id: 'f1', title: 'mouka', amount: 250, unit: 'g', energy: 400, energy_unit: 'kcal' }]);
+  const u = await call(tools, 'update_recipe_entry', { date: '10.11.2026', entry_id: 'line1', percent: 100 });
+  assert.deepEqual(updated, { date: '10.11.2026', entryId: 'line1', portions: undefined, grams: undefined, percent: 100, ingredients: undefined });
+  assert.deepEqual([u.json.updated, u.json.change, u.json.before.quantity.raw, u.json.after.quantity.raw, u.json.note], [true, { kind: 'percent', value: 100 }, '50%', '100%', undefined]);
+  await call(tools, 'update_recipe_entry', { date: '10.11.2026', entry_id: 'line1', ingredients: [{ ingredient_id: 'f1', amount: 100 }, { ingredient_id: 'f2', remove: true }] });
+  assert.deepEqual((updated as { ingredients: unknown }).ingredients, [{ id: 'f1', amount: 100, remove: undefined }, { id: 'f2', amount: undefined, remove: true }]);
+  const ann = (n: string) => (tools.get(n)!.config as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint;
+  assert.deepEqual([ann('get_recipe_entry'), ann('update_recipe_entry')], [true, false]);
+});
+
+test('update_recipe_entry says so when the changed line could not be re-read', async () => {
+  const tools = register({ updateRecipeEntry: async () => ({ date: '10.11.2026', meal: 'Oběd', before: sampleEntry('line1', '50%', 900), after: null, change: { kind: 'ingredients' as const, changed: 1, removed: 0 } }) });
+  const { json } = await call(tools, 'update_recipe_entry', { date: '10.11.2026', entry_id: 'line1', ingredients: [{ ingredient_id: 'f1', amount: 5 }] });
+  assert.equal(json.after, null);
+  assert.match(json.note, /get_day_entries/);
+});
+
+test('browse_activities and get_streak map their arguments and give plain field names', async () => {
+  let browsed: unknown;
+  let streakFor: unknown;
+  const tools = register({
+    browseActivities: async (a: unknown) => ((browsed = a), { total: 59, activities: [{ id: 'a1', title: 'Běh - 8 km/h', category: 'Běh', perKgPerMinute: 0.14, perMinute: 11.06, energyUnit: 'kcal' }] }),
+    getStreak: async (m: unknown) => (
+      (streakFor = m),
+      { streakDays: 24, month: '2026-11', days: [{ date: '01.11.2026', status: 'on_target' as const }, { date: '02.11.2026', status: 'over' as const }, { date: '03.11.2026', status: 'empty' as const }] }
+    ),
+  });
+  const b = await call(tools, 'browse_activities', { query: 'běh', page: 1, limit: 5 });
+  assert.deepEqual(browsed, { query: 'běh', page: 1, limit: 5 });
+  assert.deepEqual([b.json.total, b.json.page, b.json.activities[0]], [59, 1, { activity_id: 'a1', title: 'Běh - 8 km/h', category: 'Běh', energy_per_minute_for_user: 11.06, energy_per_kg_per_minute: 0.14, energy_unit: 'kcal' }]);
+  const s = await call(tools, 'get_streak', { month: '16.11.2026' });
+  assert.equal(streakFor, '16.11.2026');
+  assert.deepEqual([s.json.streak_days, s.json.month, s.json.summary], [24, '2026-11', { on_target: 1, over: 1, under: 0, empty: 1, unknown: 0 }]);
+  for (const n of ['browse_activities', 'get_streak']) assert.equal((tools.get(n)!.config as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint, true, n);
+});

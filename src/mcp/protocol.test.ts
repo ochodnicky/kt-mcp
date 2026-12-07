@@ -37,6 +37,7 @@ const EXPECTED_TOOLS = [
   'update_activity', 'list_day_templates', 'save_day_as_template', 'apply_day_template', 'delete_day_template',
   'log_custom_food', 'log_custom_activity', 'update_meal', 'change_meal_ingredients',
   'log_recipe', 'save_recipe', 'browse_foods',
+  'get_recipe_entry', 'update_recipe_entry', 'browse_activities', 'get_streak',
 ];
 
 test('the SDK lists every tool, old and new, each with a description and an input schema', async () => {
@@ -212,13 +213,13 @@ test('every tool carries a title and all four behaviour hints, and every write s
   }
 });
 
-test('the tool list stays compact: no description over 1500 characters, the whole list under 64 000 characters', async () => {
+test('the tool list stays compact: no description over 1500 characters, the whole list under 68 000 characters', async () => {
   const client = await connect({});
   const { tools } = await client.listTools();
   for (const t of tools) assert.ok((t.description ?? '').length <= 1500, `${t.name} description is ${(t.description ?? '').length} characters`);
-  // Measured without the SDK's per-schema "$schema" dialect line, which is not ours to trim. 0.1.0 was 64 074 characters; log_recipe, save_recipe and browse_foods raised it from 59 133 to 63 313.
+  // Measured without the SDK's per-schema "$schema" dialect line, which is not ours to trim. 0.1.0 was 64 074 characters; log_recipe, save_recipe and browse_foods raised it from 59 133 to 63 313; get_recipe_entry, update_recipe_entry, browse_activities and get_streak to 67 845.
   const size = JSON.stringify(tools, (key, value) => (key === '$schema' ? undefined : value)).length;
-  assert.ok(size < 64_000, `tools/list is ${size} characters`);
+  assert.ok(size < 68_000, `tools/list is ${size} characters`);
 });
 
 test('dates are pattern-checked in the published schema and refused before a handler runs', async () => {

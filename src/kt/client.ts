@@ -50,6 +50,7 @@ import {
   parseRecipeTags,
 } from './recipes.js';
 import { type FoodBrowseResult, parseFoodBrowse } from './browse.js';
+import { type ActivityCatalogResult, type CalendarDay, parseActivityCatalog, parseCalendar } from './catalog.js';
 import { KtAuthError, KtError, KtTimeoutError, currentCallContext, isFatal, outsideCallContext, isRecord, mapLimit, parseCzechNumber, pragueDate, shiftDate } from './util.js';
 
 export { KtAuthError, KtError, parseCzechNumber, pragueDate };
@@ -391,6 +392,38 @@ export interface MealDetails {
   portions: number | null;
 }
 
+/** One ingredient of a recipe line in the diary, as the site's edit form lists it. */
+export interface RecipeEntryIngredient {
+  /** Pass this as ingredient_id to update_recipe_entry. */
+  id: string;
+  title: string;
+  /** How much is logged, in grams (millilitres for a liquid). */
+  amount: number;
+  unit: 'g' | 'ml';
+  energy: number | null;
+  energyUnit: string;
+}
+
+export interface RecipeEntry {
+  date: string;
+  meal: string;
+  entry: DiaryEntry;
+  /** The saved recipe the line came from. */
+  recipeId: string;
+  ingredients: RecipeEntryIngredient[];
+  totalAmount: number;
+}
+
+export interface RecipeEntryEdit {
+  date: string;
+  meal: string;
+  before: DiaryEntry;
+  /** null when the line could not be re-read after the change. */
+  after: DiaryEntry | null;
+  /** What was asked for: a share of the recipe, or "ingredients" for per-ingredient changes. */
+  change: LoggedMeal['amount'] | { kind: 'ingredients'; changed: number; removed: number };
+}
+
 /** The result of logging a recipe. */
 export interface LoggedMeal {
   date: string;
@@ -573,6 +606,57 @@ export function parseQuantity(raw: unknown): EntryQuantity {
   m = QUANTITY_PATTERNS.label.exec(text);
   if (m?.[1]) return make({ count: 1, label: m[1] });
   return make();
+}
+
+/**
+ * How much of a recipe a request means, from the recipe's add form (the whole recipe, unscaled): `factor` is the share of
+ * the whole (1 = all of it) and `amount` what was asked for. At most one of portions, grams or percent; none means the whole.
+ * `portionsHint` is appended to the "no portion count" message.
+ */
+function resolveRecipeAmount(
+  form: Record<string, unknown>,
+  ingredients: Array<Record<string, unknown>>,
+  title: string,
+  args: { portions?: number; grams?: number; percent?: number },
+  portionsHint = '',
+): { factor: number; amount: LoggedMeal['amount'] } {
+  let factor = 1;
+  let amount: LoggedMeal['amount'] = { kind: 'whole' };
+  if (args.portions !== undefined) {
+    const max = parseCzechNumber(form['portionsMax']);
+    if (max === null || max <= 0) throw new KtError(`"${title}" has no portion count, so it cannot be logged by portions. Use grams or percent${portionsHint}.`);
+    factor = args.portions / max;
+    amount = { kind: 'portions', value: args.portions, of: max };
+  } else if (args.grams !== undefined) {
+    // The site's own dialog divides by the summed weight of the selected ingredients; so does this. A missing weight
+    // would make the share wrong without any sign, so it is refused, and so is a sum far from the recipe's stated weight.
+    const chosen = ingredients.filter(i => i['selected'] !== false);
+    const missing = chosen.filter(i => (parseCzechNumber(i['weight']) ?? 0) <= 0);
+    if (missing.length > 0) {
+      throw new KtError(`"${title}": the site gives no weight for ${missing.map(i => String(i['title'])).join(', ')}, so grams cannot be worked out. Use portions or percent.`);
+    }
+    const total = chosen.reduce((sum, i) => sum + (parseCzechNumber(i['weight']) ?? 0), 0);
+    const stated = parseCzechNumber(form['totalWeight']);
+    if (stated !== null && stated > 0 && Math.abs(total - stated) / stated > 0.02) {
+      throw new KtError(`"${title}": the ingredient weights add up to ${Math.round(total)} g but the site states ${Math.round(stated)} g for the recipe, so grams are ambiguous. Use portions or percent.`);
+    }
+    factor = args.grams / total;
+    amount = { kind: 'grams', value: args.grams, of: Math.round(total) };
+  } else if (args.percent !== undefined) {
+    factor = args.percent / 100;
+    amount = { kind: 'percent', value: args.percent };
+  }
+  if (factor > 10) throw new KtError(`That is ${Math.round(factor * 10) / 10} times the whole recipe, which looks like a mistake; check the amount.`);
+  return { factor, amount };
+}
+
+/** Grams (millilitres) of one ingredient row on a recipe edit form: its count times the selected unit's size. */
+function ingredientGrams(row: Record<string, unknown>): number | null {
+  const count = parseCzechNumber(row['count']);
+  if (count === null) return null;
+  const unit = (Array.isArray(row['units']) ? (row['units'] as unknown[]) : []).filter(isRecord).find(u => u['id'] === row['selectedUnitGuid']);
+  if (!unit) return null;
+  return count * (parseCzechNumber(unit['multiplier']) ?? 1);
 }
 
 function parseDiaryEntry(raw: unknown, dayEnergyUnit: string, where: string): DiaryEntry {
@@ -940,7 +1024,13 @@ export class KtClient {
       result = await this.request(path, init);
       if (result.redirectedToLogin) throw new KtAuthError(`${path}: still unauthenticated after re-login`);
     }
-    return this.parseEnvelope(result.text, path);
+    try {
+      return this.parseEnvelope(result.text, path);
+    } catch (error) {
+      // Callers that treat one kind of failure specially (a server error page) need the HTTP status.
+      if (error instanceof KtError) Object.assign(error, { status: result.status });
+      throw error;
+    }
   }
 
   /**
@@ -1161,8 +1251,8 @@ export class KtClient {
   /**
    * Changes the logged quantity of one food line. Works the way the site's own
    * edit dialog does: fetch that line's unit form, change `multiplier` (and
-   * optionally the unit) and post the form back whole. Saved-recipe lines have
-   * no such form — the site cannot change their amount — so they are refused.
+   * optionally the unit) and post the form back whole. Recipe lines have no
+   * such form, so they are refused here and changed with updateRecipeEntry.
    */
   async updateDiaryEntry(args: { date: string; entryId: string; amount: number; unitId?: string }): Promise<EntryChange> {
     const date = assertCalendarDate(args.date);
@@ -1171,7 +1261,7 @@ export class KtClient {
 
     const { meal, entry } = await this.findEntry(date, id);
     if (entry.kind === 'recipe') {
-      throw new KtError(`"${entry.title}" was logged from a saved recipe, and the site cannot change the amount of such a line. Delete it and log it again instead.`);
+      throw new KtError(`"${entry.title}" was logged from a recipe: change it with update_recipe_entry (the site cannot change the amount of such a line the way it does for a food).`);
     }
 
     const form = await this.authed(`/user/diary/foodstuff/unit/form/${id}?format=json`);
@@ -1202,6 +1292,176 @@ export class KtClient {
       () => null,
     );
     return { date, meal: meal.title, before: entry, after };
+  }
+
+  /** The edit form of a recipe line, or a clear refusal: the site answers with an error for some recipes' lines. */
+  private async recipeEntryForm(date: string, id: string): Promise<{ meal: DiaryMeal; entry: DiaryEntry; form: Record<string, unknown>; ingredients: Array<Record<string, unknown>> }> {
+    const { meal, entry } = await this.findEntry(date, id);
+    if (entry.kind !== 'recipe') {
+      throw new KtError(`"${entry.title}" is a plain food line, not a recipe line. Change its amount with update_diary_entry.`);
+    }
+    let form: unknown;
+    try {
+      form = await this.authed(`/user/diary/meal/edit/form/${id}?format=json`);
+    } catch (error) {
+      // Only the site's own server error page (HTTP 500, not JSON) means "no edit form for this recipe"; a maintenance page, a
+      // refusal or anything else is not a reason to advise deleting the line.
+      const serverError = error instanceof KtError && (error as { status?: number }).status === 500 && /expected JSON/.test(error.message);
+      if (isFatal(error) || !serverError) throw error;
+      throw new KtError(
+        `The site gives no edit form for "${entry.title}" (it answers with an error for some recipes' lines, or when the recipe has been deleted). ` +
+          'Delete the line (delete_diary_entry) and log it again with the new amount (log_meal or log_recipe).',
+        { cause: error },
+      );
+    }
+    if (!isRecord(form) || form['guidDiary'] !== id || typeof form['guid'] !== 'string' || !Array.isArray(form['foodstuff']) || form['foodstuff'].length === 0) {
+      throw new KtError(`"${entry.title}": the site's edit form was not as expected, so nothing was changed.`);
+    }
+    return { meal, entry, form, ingredients: (form['foodstuff'] as unknown[]).filter(isRecord) };
+  }
+
+  /** The ingredients of a logged recipe line with their amounts: the basis for update_recipe_entry's per-ingredient changes. */
+  async getRecipeEntry(args: { date: string; entryId: string }): Promise<RecipeEntry> {
+    const date = assertCalendarDate(args.date);
+    const id = assertEntryId(args.entryId);
+    const { meal, entry, form, ingredients } = await this.recipeEntryForm(date, id);
+    const rows = ingredients.map(i => {
+      const grams = ingredientGrams(i);
+      const perUnit = parseCzechNumber(i['energy']);
+      return {
+        id: String(i['guid'] ?? ''),
+        title: String(i['title'] ?? ''),
+        amount: grams === null ? Number.NaN : Math.round(grams * 10) / 10,
+        unit: i['isLiquid'] === true ? ('ml' as const) : ('g' as const),
+        energy: grams === null || perUnit === null ? null : Math.round(perUnit * grams * 10) / 10,
+        energyUnit: typeof i['energyUnit'] === 'string' ? i['energyUnit'] : entry.energyUnit,
+      };
+    });
+    if (rows.some(r => r.id === '' || Number.isNaN(r.amount))) throw new KtError(`"${entry.title}": the site's ingredient list was not as expected.`);
+    return { date, meal: meal.title, entry, recipeId: String(form['guid']), ingredients: rows, totalAmount: Math.round(rows.reduce((n, r) => n + r.amount, 0) * 10) / 10 };
+  }
+
+  /**
+   * Changes a line logged from a recipe (saved or public), the way the site's own edit dialog does: either the share of
+   * the recipe (portions, grams or percent, like log_meal) or single ingredients (a new amount in grams, or removed). The line
+   * keeps its id and meal. Lines from a public recipe (log_recipe) are edited the same way; for some recipes the site gives no edit form, and then the call is refused.
+   */
+  async updateRecipeEntry(args: {
+    date: string;
+    entryId: string;
+    portions?: number;
+    grams?: number;
+    percent?: number;
+    ingredients?: Array<{ id: string; amount?: number; remove?: boolean }>;
+  }): Promise<RecipeEntryEdit> {
+    const date = assertCalendarDate(args.date);
+    const id = assertEntryId(args.entryId);
+    const shares = [args.portions, args.grams, args.percent].filter(v => v !== undefined);
+    const edits = args.ingredients ?? [];
+    if (shares.length > 1) throw new KtError('Give only one of portions, grams or percent');
+    if (shares.length === 0 && edits.length === 0) throw new KtError('Say what to change: portions, grams or percent, or a list of ingredients');
+    if (shares.length > 0 && edits.length > 0) throw new KtError('Change the share of the recipe (portions, grams, percent) or single ingredients, not both in one call');
+    for (const [name, v] of [['portions', args.portions], ['grams', args.grams], ['percent', args.percent]] as const) {
+      if (v !== undefined && (!Number.isFinite(v) || v <= 0)) throw new KtError(`${name} must be a number above 0`);
+    }
+
+    const { meal, entry, form, ingredients } = await this.recipeEntryForm(date, id);
+    let payload: Record<string, unknown>;
+    let change: RecipeEntryEdit['change'];
+
+    if (shares.length > 0) {
+      // The whole recipe from the saved list: the line's own counts are already scaled, so the new amount is taken from the whole.
+      const wholeId = assertHexId(String(form['guid']), 'recipe id', 'the site gave an unexpected recipe id');
+      const whole = await this.authed(`/user/meal/add/form/${wholeId}?format=json`);
+      if (!isRecord(whole) || !Array.isArray(whole['foodstuff']) || whole['foodstuff'].length === 0) {
+        throw new KtError(`"${entry.title}": its saved recipe can no longer be read (deleted?), so a share of it cannot be worked out. Change single ingredients instead.`);
+      }
+      const wholeRows = (whole['foodstuff'] as unknown[]).filter(isRecord);
+      const resolved = resolveRecipeAmount(whole, wholeRows, entry.title, args, '');
+      change = resolved.amount;
+      // The line's rows and the whole recipe's rows are the same ingredients in the same order (the add form's own row ids
+      // differ, so they are matched by the food they hold); anything else means the recipe was edited after logging.
+      const foodOf = (row: Record<string, unknown>) => String(row['foodstuffGuid'] ?? row['guid']);
+      if (wholeRows.length !== ingredients.length || wholeRows.some((w, n) => foodOf(w) !== foodOf(ingredients[n]!))) {
+        throw new KtError(`"${entry.title}": the saved recipe has changed since this line was logged, so a share of it cannot be worked out. Change single ingredients instead.`);
+      }
+      const units = (Array.isArray(form['units']) ? (form['units'] as unknown[]) : []).filter(isRecord);
+      const wantedUnit = resolved.amount.kind === 'portions' ? -2 : resolved.amount.kind === 'percent' ? -1 : 1;
+      const unit = units.find(u => u['multiplier'] === wantedUnit);
+      const value = resolved.amount.kind === 'whole' ? 100 : resolved.amount.value;
+      payload = {
+        ...form,
+        foodstuff: ingredients.map((i, n) => {
+          const w = wholeRows[n]!;
+          if (w['selected'] === false) return i;
+          const base = parseCzechNumber(w['countOriginal']) ?? parseCzechNumber(w['count']);
+          if (base === null) throw new KtError(`"${entry.title}": the site gives no amount for ${String(w['title'])}, so the recipe cannot be scaled.`);
+          const wholeUnit = w['selectedUnitGuidOriginal'];
+          if (typeof wholeUnit === 'string' && !(Array.isArray(i['units']) ? (i['units'] as unknown[]) : []).some(u => isRecord(u) && u['id'] === wholeUnit)) {
+            throw new KtError(`"${entry.title}": ${String(i['title'])} is measured differently in the saved recipe than on this line, so a share cannot be worked out. Change single ingredients instead.`);
+          }
+          const keep = typeof wholeUnit === 'string' ? { selectedUnitGuid: wholeUnit } : {};
+          return { ...i, ...keep, count: Math.round(base * resolved.factor * 10_000) / 10_000 };
+        }),
+        ...(unit && typeof unit['id'] === 'string'
+          ? { selectedUnitGuid: unit['id'], selectedUnitMultiplier: value, dontSendUnit: false }
+          : { dontSendUnit: true }),
+      };
+    } else {
+      if (new Set(ingredients.map(i => String(i['guid']))).size !== ingredients.length) {
+        throw new KtError(`"${entry.title}" lists the same ingredient more than once, so single ingredients cannot be told apart. Change the share (portions, grams or percent) instead.`);
+      }
+      const seen = new Set<string>();
+      let changed = 0;
+      let removed = 0;
+      for (const e of edits) {
+        if (seen.has(e.id)) throw new KtError(`Ingredient ${e.id} is listed twice`);
+        seen.add(e.id);
+        if (e.remove === true ? e.amount !== undefined : e.amount === undefined) throw new KtError(`Ingredient ${e.id}: give either an amount or remove: true`);
+        if (e.amount !== undefined && (!Number.isFinite(e.amount) || e.amount <= 0 || e.amount > 100_000)) throw new KtError(`Ingredient ${e.id}: amount must be a number above 0 and at most 100000`);
+      }
+      const known = new Set(ingredients.map(i => String(i['guid'])));
+      const unknown = [...seen].filter(x => !known.has(x));
+      if (unknown.length > 0) throw new KtError(`No such ingredient on this line: ${unknown.join(', ')}. Ids come from get_recipe_entry.`);
+      const kept: Array<Record<string, unknown>> = [];
+      for (const i of ingredients) {
+        const e = edits.find(x => x.id === String(i['guid']));
+        if (!e) {
+          kept.push(i);
+        } else if (e.remove === true) {
+          removed += 1;
+        } else {
+          // Amounts are grams (ml): the ingredient's own "1 g" / "1 ml" unit, so the number means what it says.
+          const base = (Array.isArray(i['units']) ? (i['units'] as unknown[]) : []).filter(isRecord).find(u => u['multiplier'] === 1);
+          if (!base || typeof base['id'] !== 'string') throw new KtError(`"${String(i['title'])}" has no gram unit on the site, so its amount cannot be set in grams.`);
+          kept.push({ ...i, selectedUnitGuid: base['id'], count: e.amount });
+          changed += 1;
+        }
+      }
+      if (kept.length === 0) throw new KtError('That would remove every ingredient. Delete the line instead (delete_diary_entry).');
+      // The dialog's own bookkeeping after an edit: the total weight, and with a gram unit the amount of it.
+      const totalWeight = kept.reduce((n, i) => {
+        const g = ingredientGrams(i);
+        if (g === null) throw new KtError(`"${String(i['title'])}": the site gives no usable amount for it, so the line's weight cannot be kept right. Nothing was changed.`);
+        return n + Math.round(g);
+      }, 0);
+      payload = { ...form, foodstuff: kept, totalWeight, dontSendUnit: true };
+      const unitId = form['selectedUnitGuid'];
+      const unit = (Array.isArray(form['units']) ? (form['units'] as unknown[]) : []).filter(isRecord).find(u => u['id'] === unitId);
+      if (unit && unit['multiplier'] === 1) payload['selectedUnitMultiplier'] = totalWeight;
+      change = { kind: 'ingredients', changed, removed };
+    }
+
+    try {
+      await this.authed('/user/meal/edit?format=json', { method: 'POST', body: payload });
+    } finally {
+      this.invalidate();
+    }
+    const after = await this.findEntry(date, id).then(
+      found => found.entry,
+      () => null,
+    );
+    return { date, meal: meal.title, before: entry, after, change };
   }
 
   // ---------------------------------------------------------------------
@@ -1722,35 +1982,7 @@ export class KtClient {
     }
     const ingredients = (form['foodstuff'] as unknown[]).filter(isRecord);
     const title = String(form['title'] ?? '');
-
-    // How much of the recipe: 1 = all of it.
-    let factor = 1;
-    let amount: LoggedMeal['amount'] = { kind: 'whole' };
-    if (args.portions !== undefined) {
-      const max = parseCzechNumber(form['portionsMax']);
-      if (max === null || max <= 0) throw new KtError(`"${title}" has no portion count, so it cannot be logged by portions. Use grams or percent${origin === 'saved' ? ', or set portions with update_meal' : ''}.`);
-      factor = args.portions / max;
-      amount = { kind: 'portions', value: args.portions, of: max };
-    } else if (args.grams !== undefined) {
-      // The site's own dialog divides by the summed weight of the selected ingredients; so does this. A missing weight
-      // would make the share wrong without any sign, so it is refused, and so is a sum far from the recipe's stated weight.
-      const chosen = ingredients.filter(i => i['selected'] !== false);
-      const missing = chosen.filter(i => (parseCzechNumber(i['weight']) ?? 0) <= 0);
-      if (missing.length > 0) {
-        throw new KtError(`"${title}": the site gives no weight for ${missing.map(i => String(i['title'])).join(', ')}, so grams cannot be worked out. Use portions or percent.`);
-      }
-      const total = chosen.reduce((sum, i) => sum + (parseCzechNumber(i['weight']) ?? 0), 0);
-      const stated = parseCzechNumber(form['totalWeight']);
-      if (stated !== null && stated > 0 && Math.abs(total - stated) / stated > 0.02) {
-        throw new KtError(`"${title}": the ingredient weights add up to ${Math.round(total)} g but the site states ${Math.round(stated)} g for the recipe, so grams are ambiguous. Use portions or percent.`);
-      }
-      factor = args.grams / total;
-      amount = { kind: 'grams', value: args.grams, of: Math.round(total) };
-    } else if (args.percent !== undefined) {
-      factor = args.percent / 100;
-      amount = { kind: 'percent', value: args.percent };
-    }
-    if (factor > 10) throw new KtError(`That is ${Math.round(factor * 10) / 10} times the whole recipe, which looks like a mistake; check the amount.`);
+    const { factor, amount } = resolveRecipeAmount(form, ingredients, title, args, origin === 'saved' ? ', or set portions with update_meal' : '');
 
     const payload: Record<string, unknown> = { ...form, diaryTimeGuid: args.meal, date };
     // A public recipe's form starts on "N portions" with the ingredients unscaled; a saved recipe's whole is posted as
@@ -1907,6 +2139,41 @@ export class KtClient {
     if (!this.cookie) await this.login();
     const { text } = await this.request(`/foodstuff/filter-list?${qs.toString()}`);
     return parseFoodBrowse(text);
+  }
+
+  /**
+   * The site's activity table (`/tabulka-aktivit`): the catalogue page by page with each activity's category and energy,
+   * most used first. search_activity only returns names; this also shows what an activity burns.
+   */
+  async browseActivities(args: { query?: string; page?: number; limit?: number }): Promise<ActivityCatalogResult> {
+    const limit = args.limit ?? 10;
+    const page = args.page ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 25) throw new KtError('limit must be a whole number from 1 to 25');
+    if (!Number.isInteger(page) || page < 0) throw new KtError('page must be a whole number, 0 or more');
+    const qs = new URLSearchParams({ format: 'json', page: String(page), limit: String(limit), query: (args.query ?? '').trim().slice(0, 100) });
+    // Anonymous answers use a default body weight; logged in, the per-minute figure is for the user's own.
+    if (!this.cookie) await this.login();
+    const { text } = await this.request(`/activity/filter?${qs.toString()}`);
+    return parseActivityCatalog(text);
+  }
+
+  // ---------------------------------------------------------------------
+  // Streak and calendar
+  // ---------------------------------------------------------------------
+
+  /**
+   * The diary streak the site shows beside the diary, and (for `month`, a date inside it, default this month) the site's
+   * calendar of that month: each day close to the energy goal, over it, under it, or empty.
+   */
+  async getStreak(month?: string): Promise<{ streakDays: number; month: string; days: CalendarDay[] }> {
+    const day = month === undefined ? todayCzech() : assertCalendarDate(month);
+    const [, mm, yyyy] = day.split('.') as [string, string, string];
+    // The site works the streak out for today whatever date is sent; it is sent as the page does.
+    const [td, tm, ty] = todayCzech().split('.') as [string, string, string];
+    const streak = parseCzechNumber(await this.authed(`/user/streak?format=json&date=${ty}-${tm}-${td}`));
+    if (streak === null || !Number.isInteger(streak) || streak < 0) throw new KtError('streak: the site gave no number of days');
+    const days = parseCalendar(await this.authed(`/user/diary/filled-out/${yyyy}-${mm}-01/?format=json`));
+    return { streakDays: streak, month: `${yyyy}-${mm}`, days };
   }
 
   // ---------------------------------------------------------------------

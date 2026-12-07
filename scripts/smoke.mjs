@@ -11,7 +11,7 @@
  * and activity created is deleted again; a favourite is added and removed for a
  * food that was not one; the latest weight is re-saved with its own value; a test
  * body-measurement tracker is started and removed again (only when none of that
- * kind exists); a test activity is favourited and used as a weekly routine, an activity's duration is changed, a day is saved as a template and written to the day after tomorrow (all removed again); own food and own activity lines are logged, a throwaway saved recipe is created, edited and deleted (your own recipes are never touched); a public recipe is logged whole and in part, saved to your meals and the copy deleted again; a test line is moved between meals and, if the day after
+ * kind exists); a test activity is favourited and used as a weekly routine, an activity's duration is changed, a day is saved as a template and written to the day after tomorrow (all removed again); own food and own activity lines are logged, a throwaway saved recipe is created, edited and deleted (your own recipes are never touched); a public recipe is logged whole and in part, saved to your meals and the copy deleted again; lines logged from one of your saved recipes are re-scaled and have ingredients changed and removed (the lines are deleted again), and an activity from the table is logged and deleted; a test line is moved between meals and, if the day after
  * tomorrow is also empty, to that day and back; and a few goal values (drinking goal, own basal, one carbohydrate goal) are changed
  * and put back, with the whole goals block compared to its snapshot.
  * The run ends by checking that tomorrow is empty again. Nothing on today or
@@ -136,6 +136,18 @@ const lowKcal = await client.browseFoods({ query: 'jogurt', nutrient: 'energy', 
 ok('food table by name and energy ceiling', lowKcal.foods.every(f => f.energy !== null && f.energy <= 80.5), `${lowKcal.total} matches`);
 if (browsed.foods[0]) ok('a food from the table works with get_food_portions', (await client.getFoodDetail(browsed.foods[0].id)).units.length > 0);
 
+section('Activity table and streak (read-only)');
+const catalog = await client.browseActivities({ query: 'běh', limit: 5 });
+ok('the activity table lists activities with their energy', catalog.total > 0 && catalog.activities.length > 0 && catalog.activities.every(a => a.id && a.title && a.perMinute !== null && a.perKgPerMinute !== null), `${catalog.total} match, e.g. ${catalog.activities[0]?.title} ${catalog.activities[0]?.perMinute} ${catalog.activities[0]?.energyUnit}/min`);
+const catalogPage2 = await client.browseActivities({ query: 'běh', limit: 5, page: 1 });
+ok('a second page of the table holds other activities', catalogPage2.activities.length > 0 && catalogPage2.activities.every(a => !catalog.activities.some(b => b.id === a.id)));
+const emptyPage = await client.browseActivities({ query: 'zzzzqqqq' });
+ok('a name nobody has gives an empty table', emptyPage.total === 0 && emptyPage.activities.length === 0);
+const streak = await client.getStreak();
+const monthDays = new Date(Date.UTC(Number(today.slice(6)), Number(today.slice(3, 5)), 0)).getUTCDate();
+ok('the streak is a number and the calendar covers every day of the month', Number.isInteger(streak.streakDays) && streak.streakDays >= 0 && streak.days.length === monthDays && streak.days[0].date === `01.${today.slice(3)}`, `streak ${streak.streakDays}, ${streak.days.filter(d => d.status !== 'empty').length} coloured days in ${streak.month}`);
+ok('days not yet reached are empty on the calendar', streak.days.filter(d => d.date.slice(6) + d.date.slice(3, 5) + d.date.slice(0, 2) > today.slice(6) + today.slice(3, 5) + today.slice(0, 2)).every(d => d.status === 'empty'));
+
 section('Favourite and regular activities, day templates (read-only)');
 const favActs = await client.listFavoriteActivities();
 console.log(`favourite activities: ${favActs.length}${favActs.length ? ' (' + favActs.map(a => a.title).join(', ') + ')' : ''}`);
@@ -218,6 +230,17 @@ if (WRITE) {
     if (acts[0]) {
       const a = await client.logActivity({ activityId: acts[0].id, minutes: 30, date: tomorrow });
       ok('activity logged for 30 minutes', a.added?.durationMinutes === 30, `${a.added?.title}, ${a.added?.energy} kcal`);
+    }
+    // an activity from the table: logged for an hour, to see how the diary credits the table's figure
+    {
+      const pickAct = catalog.activities.find(a => a.perMinute !== null && a.perMinute > 0);
+      if (pickAct) {
+        const l = await client.logActivity({ activityId: pickAct.id, minutes: 60, date: tomorrow });
+        // The table's figure is the gross rate; the diary credits what is above the resting rate (basal / 24 per hour).
+        const basal = (await client.getDayBalance(tomorrow)).basal;
+        const expectedHour = pickAct.perMinute * 60 - (basal ?? 0) / 24;
+        ok('an hour of a table activity is credited as the table\'s hourly figure less the resting rate', l.added !== null && basal !== null && Math.abs(l.added.energy - expectedHour) <= Math.max(3, expectedHour * 0.03), `${l.added?.energy} vs ${expectedHour.toFixed(1)} (table ${(pickAct.perMinute * 60).toFixed(1)}, resting ${basal === null ? '?' : (basal / 24).toFixed(1)}) ${pickAct.energyUnit} for "${pickAct.title}"`);
+      }
     }
 
     // copy: a real meal from today into tomorrow's dinner
@@ -479,6 +502,29 @@ if (WRITE) {
         ok('one portion of a recipe has about its share of the energy and reads "porce" like the site', one.added !== null && one.added.quantity.raw === 'porce' && Math.abs(one.added.energy - m.energy / d.portions) <= Math.max(3, (m.energy / d.portions) * 0.03), `${one.added?.energy} vs ${(m.energy / d.portions).toFixed(1)} kcal, shown as "${one.added?.quantity.raw}"`);
         const half = await client.logMeal({ mealId: m.id, meal: '1', date: tomorrow, percent: 50 });
         ok('half of a recipe has half of the energy and reads "50%"', half.added !== null && half.added.quantity.raw === '50%' && Math.abs(half.added.energy - m.energy / 2) <= Math.max(3, (m.energy / 2) * 0.03), `${half.added?.energy} vs ${(m.energy / 2).toFixed(1)} kcal`);
+        // editing the line just written: the same id and meal, the site's own label, the energy of the new share
+        const target = half.added;
+        const edited = await client.updateRecipeEntry({ date: tomorrow, entryId: target.id, portions: 1 });
+        ok('a recipe line changed to one portion keeps its id and reads "porce"', edited.after?.id === target.id && edited.after.quantity.raw === 'porce' && Math.abs(edited.after.energy - m.energy / d.portions) <= Math.max(3, (m.energy / d.portions) * 0.03), `${edited.after?.energy} vs ${(m.energy / d.portions).toFixed(1)} kcal, shown as "${edited.after?.quantity.raw}"`);
+        const whole = await client.updateRecipeEntry({ date: tomorrow, entryId: target.id, percent: 100 });
+        ok('a recipe line changed to 100% has the whole energy', whole.after?.quantity.raw === '100%' && Math.abs(whole.after.energy - m.energy) <= Math.max(4, m.energy * 0.03), `${whole.after?.energy} vs ${m.energy} kcal`);
+        const third = Math.round(d.totalWeight / 3);
+        const byGrams = await client.updateRecipeEntry({ date: tomorrow, entryId: target.id, grams: third });
+        ok('a recipe line changed by grams has that share of the energy', byGrams.after !== null && Math.abs(byGrams.after.energy - m.energy / 3) <= Math.max(4, (m.energy / 3) * 0.04), `${byGrams.after?.energy} vs ${(m.energy / 3).toFixed(1)} kcal, shown as "${byGrams.after?.quantity.raw}"`);
+        const view = await client.getRecipeEntry({ date: tomorrow, entryId: target.id });
+        ok('the line\'s ingredients are listed with amounts that add up to its weight', view.ingredients.length === d.ingredients.length && Math.abs(view.totalAmount - third) <= Math.max(3, third * 0.03), `${view.ingredients.length} ingredients, ${view.totalAmount} g vs ${third} g`);
+        const first = view.ingredients[0];
+        const bumped = await client.updateRecipeEntry({ date: tomorrow, entryId: target.id, ingredients: [{ id: first.id, amount: Math.round((first.amount + 100) * 10) / 10 }] });
+        const perGram = first.energy !== null && first.amount > 0 ? first.energy / first.amount : null;
+        ok('one ingredient changed to +100 g adds its energy to the line', perGram !== null && bumped.after !== null && Math.abs(bumped.after.energy - (byGrams.after.energy + perGram * 100)) <= Math.max(4, byGrams.after.energy * 0.03), `${bumped.after?.energy} vs ${perGram === null ? '?' : (byGrams.after.energy + perGram * 100).toFixed(1)} kcal`);
+        if (view.ingredients.length > 1) {
+          const second = view.ingredients[1];
+          const dropped = await client.updateRecipeEntry({ date: tomorrow, entryId: target.id, ingredients: [{ id: second.id, remove: true }] });
+          const after = await client.getRecipeEntry({ date: tomorrow, entryId: target.id });
+          ok('a removed ingredient is gone from the line and takes its energy with it', after.ingredients.length === view.ingredients.length - 1 && !after.ingredients.some(i => i.id === second.id) && dropped.after !== null && dropped.after.energy < bumped.after.energy, `${dropped.after?.energy} kcal after, was ${bumped.after?.energy}`);
+        }
+        const lineCount = (await client.getDayEntries(tomorrow, { fresh: true })).meals.flatMap(mm => mm.entries).filter(e => e.id === target.id).length;
+        ok('editing never duplicated the line', lineCount === 1);
         const quarter = Math.round(d.totalWeight / 4);
         const grams = await client.logMeal({ mealId: m.id, meal: '1', date: tomorrow, grams: quarter });
         ok('a quarter of the weight has a quarter of the energy and reads like a gram amount typed on the site', grams.added !== null && grams.added.quantity.raw === `${quarter} x 1 g` && Math.abs(grams.added.energy - m.energy / 4) <= Math.max(4, (m.energy / 4) * 0.04), `${grams.added?.energy} vs ${(m.energy / 4).toFixed(1)} kcal, shown as "${grams.added?.quantity.raw}"`);
@@ -513,6 +559,19 @@ if (WRITE) {
         ok('one portion of a public recipe has its share of the energy', one.added !== null && Math.abs(one.added.energy - ref / pick.portions) <= Math.max(3, (ref / pick.portions) * 0.03), `${one.added?.energy} vs ${(ref / pick.portions).toFixed(1)}, shown as "${one.added?.quantity.raw}"`);
         const day = await client.getDayEntries(tomorrow, { fresh: true });
         ok('both lines are in the diary under the recipe\'s title', day.entryCount === 2 && day.meals.flatMap(m => m.entries).every(e => e.title === pick.title));
+        // a public recipe's line is edited the same way (the site gives no edit form for a few recipes: then the refusal must say so)
+        try {
+          const halved = await client.updateRecipeEntry({ date: tomorrow, entryId: one.added.id, percent: 50 });
+          ok('a line from a public recipe changed to 50% has half of the energy', halved.after?.id === one.added.id && halved.after.quantity.raw === '50%' && Math.abs(halved.after.energy - ref / 2) <= Math.max(3, (ref / 2) * 0.03), `${halved.after?.energy} vs ${(ref / 2).toFixed(1)}, shown as "${halved.after?.quantity.raw}"`);
+          const view = await client.getRecipeEntry({ date: tomorrow, entryId: one.added.id });
+          const f0 = view.ingredients[0];
+          const more = await client.updateRecipeEntry({ date: tomorrow, entryId: one.added.id, ingredients: [{ id: f0.id, amount: Math.round((f0.amount + 50) * 10) / 10 }] });
+          const g0 = f0.energy !== null && f0.amount > 0 ? f0.energy / f0.amount : null;
+          ok('a public recipe\'s ingredient changed to +50 g adds its energy', g0 !== null && more.after !== null && Math.abs(more.after.energy - (halved.after.energy + g0 * 50)) <= Math.max(4, halved.after.energy * 0.03), `${more.after?.energy} vs ${g0 === null ? '?' : (halved.after.energy + g0 * 50).toFixed(1)} kcal`);
+          ok('editing a public recipe line never duplicated it', (await client.getDayEntries(tomorrow, { fresh: true })).meals.flatMap(m => m.entries).filter(e => e.id === one.added.id).length === 1);
+        } catch (e) {
+          ok('a line the site gives no edit form for is refused with advice', /no edit form.*delete_diary_entry/s.test(e.message), e.message.slice(0, 100));
+        }
       } catch (e) {
         ok('public recipe logging completed', false, e.message);
       } finally {

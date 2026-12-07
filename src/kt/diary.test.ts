@@ -615,7 +615,7 @@ test('updateDiaryEntry can switch to another of the entry\'s own units', async (
 
 test('updateDiaryEntry refuses recipe lines, unknown units, missing forms and bad amounts without posting', async () => {
   const seen = editStub();
-  await assert.rejects(client().updateDiaryEntry({ date: DAY, entryId: ENTRY_C, amount: 1 }), /saved recipe/);
+  await assert.rejects(client().updateDiaryEntry({ date: DAY, entryId: ENTRY_C, amount: 1 }), /update_recipe_entry/);
   await assert.rejects(client().updateDiaryEntry({ date: DAY, entryId: ENTRY_A, amount: 1, unitId: 'nope' }), /not valid.*Available/s);
   assert.equal(seen.body, undefined);
 
