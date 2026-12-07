@@ -55,6 +55,10 @@ Jakmile je agent připojený, přestane být zapisování jídel otravným prokl
 
 - **Najděte potravinu podle živin.** „Které potraviny mají hodně bílkovin a do 100 kcal?" `browse_foods` filtruje tabulku potravin podle rozsahu jedné živiny na 100 g (a volitelně názvu), nejpoužívanější první. `search_food` hledá jen podle názvu.
 
+- **Opravte recept, který už je zapsaný.** „Ať je ta lasagne 2 porce a bez sýra.“ `update_recipe_entry` změní podíl receptu (`portions`, `grams` nebo `percent`) nebo jednotlivé suroviny řádku, který vznikl z receptu; `get_recipe_entry` vypíše suroviny s množstvím. Řádek zůstane na svém místě v deníku.
+
+- **Porovnejte aktivity, podívejte se na sérii.** „Který běh spálí za minutu nejvíc?“ `browse_activities` prochází tabulku aktivit webu i s tím, kolik která spálí. „Jak dlouhá je moje série a které dny tenhle měsíc chyběly?“ `get_streak` dá číslo série z webu a kalendář měsíce (v cíli, nad, pod, prázdný).
+
 - **Opravte, kam jste to zapsali.** „Ten tvaroh patří k snídani, ne k obědu." `move_diary_entry` položku přesune, bez mazání a nového zápisu.
 
 - **Vytáhněte data do tabulky.** „Exportuj posledních 30 dní do CSV." Výsledek vložíte do Excelu nebo Google Sheets.
@@ -93,12 +97,15 @@ Nástroje, které **mění deník**, jsou označené ✏️. Agent by je měl vo
 
 | Nástroj | Účel |
 |---|---|
-| `update_diary_entry` ✏️ | Změní zapsané množství (a volitelně jednotku) jedné položky. Položky z uloženého receptu web upravit neumí. |
+| `update_diary_entry` ✏️ | Změní zapsané množství (a volitelně jednotku) jedné potraviny. Řádky zapsané z receptu se mění přes `update_recipe_entry`. |
+| `get_recipe_entry` | Suroviny (id, zapsané množství v g nebo ml, energie) jednoho řádku deníku zapsaného z receptu. U některých receptů web takový pohled nedá a volání se odmítne. |
+| `update_recipe_entry` ✏️ | Změní řádek zapsaný z receptu (uloženého i veřejného) jako úprava na webu: buď kolik z celého receptu to teď je (právě jedno z `portions`, `grams`, `percent`), nebo jednotlivé suroviny (`ingredients`: nové množství v g nebo ml, případně `remove`). Řádek si ponechá id i jídlo, přečte se zpět a nese štítek z webu („50%“, „2 x porce“). Obojí najednou ne; aspoň jedna surovina musí zůstat. |
 | `move_diary_entry` ✏️ | Přesune položku do jiného jídla téhož dne, na jiný den, nebo obojí (jako přetažení na webu). Množství se nemění. Výsledek se přečte zpět a odpověď říká, kam položka dopadla. |
 | `delete_diary_entry` ✏️ | Smaže jednu položku. Předem ověří, že je v daném dni, potom den načte znovu a potvrdí, že je pryč. |
 | `copy_meal` ✏️ | Zkopíruje celé jídlo (např. včerejší oběd) na jiný den, volitelně do jiného jídla. **Neidempotentní** — druhé volání vytvoří duplicity. |
 | `copy_day` ✏️ | Zkopíruje všechna jídla dne jídlo po jídle do stejných slotů (aktivity a poznámky se nekopírují). Při chybě se zastaví a uvede, co už bylo zkopírováno. Neidempotentní. |
 | `search_activity` | Najde aktivitu v katalogu webu (chůze, kolo, …). |
+| `browse_activities` (`query`, `page`, `limit`) | Tabulka aktivit webu, nejpoužívanější první, volitelně podle slov z názvu: kategorie a kolik která aktivita spálí, za minutu pro vaši váhu i na kg a minutu. Údaj je celá rychlost; deník připíše méně, protože vynechává klidovou energii (zhruba bazál / 24 na hodinu). |
 | `log_activity` ✏️ | Zapíše aktivitu na zadaný počet minut; energii spočítá web. Podporuje aktivity měřené v hodinách (chůze, kolo apod.). |
 | `delete_activity` ✏️ | Smaže jednu aktivitu dne. Aktivity z hodinek nebo telefonu se mohou při synchronizaci vrátit. |
 | `add_diary_note` ✏️ / `delete_diary_note` ✏️ | Přidá poznámku k celému dni nebo k jednomu jídlu, resp. ji smaže. |
@@ -132,6 +139,7 @@ Nástroje, které **mění deník**, jsou označené ✏️. Agent by je měl vo
 
 | Nástroj | Účel |
 |---|---|
+| `get_streak` (`month`) | Série dnů v deníku, jak ji ukazuje web (co se počítá, určuje web), a jeho kalendář jednoho měsíce: každý den „on_target“, „over“ nebo „under“ vůči energetickému cíli, případně „empty“. Úspěchy webu se nenabízejí: web je ukazuje jako jednorázová okna. |
 | `get_goal_analysis` (`from`, `to`, `meal`, `top_sources`) | Vlastní analýza jídelníčku z webu za období až **366** dní: průměrný denní příjem proti cíli u energie, bílkovin, sacharidů, tuků (i nasycených), vlákniny, soli, vápníku a pitného režimu, největší zdroje každé živiny (potraviny i skupiny potravin) a osobní tipy webu („málo bílkovin 3 dny po sobě“). `meal` zúží analýzu na jedno jídlo. Pouze čtení. |
 | `get_hydration` (`from`, `to`) | Litry vypité za den proti dennímu cíli (ten roste s aktivitou), s průměry. Den s 0 l může být jen nezapsaný den, proto jsou průměry zvlášť pro všechny dny a pro dny s nějakým pitím. Pití se zapisuje jako obyčejná potravina (`log_food`). Pouze čtení. |
 | `list_tracked_measurements` (`from`, `to`) | Sledované údaje vedle váhy: obvod pasu, boků, břicha, krku, paže, stehna, lýtka, předloktí, hrudníku (horní i dolní), tuky %, svaly %, voda %, viscerální tuky. Hodnoty s `measurement_id`, změna za období a seznam druhů, které jdou začít sledovat. Pouze čtení. |
@@ -182,6 +190,9 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 | „Jaký byl můj průměrný deficit za poslední měsíc a jak se mi měnila váha?" | `get_balance_range` + `get_weight_history` |
 | „Zkopíruj včerejší oběd na dnes." | `copy_meal` |
 | „Ten tvaroh dnes ráno byl 250 g." | `get_day_entries` → `update_diary_entry` |
+| „Ta pizza byla jen půlka a olivy jsem vynechal." | `get_day_entries` → `get_recipe_entry` → `update_recipe_entry` (po potvrzení) |
+| „Která aktivita spálí za minutu nejvíc?" | `browse_activities` |
+| „Jak dlouhá je moje série a které dny tenhle měsíc chyběly?" | `get_streak` |
 | „Smaž dnešní odpolední svačinu." | `get_day_entries` → `delete_diary_entry` (po potvrzení) |
 | „Zapiš půlhodinovou chůzi." | `search_activity` → `log_activity` |
 | „Poznamenej k dnešní večeři, že to byla restaurace." | `add_diary_note` |
@@ -265,7 +276,7 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 | `get_nutrient_ranking`, `get_balance_range` | 90 dní (vrací jen agregáty) |
 | `get_goal_analysis`, `get_hydration` | 366 dní (web počítá sám, jedním dotazem) |
 | `list_tracked_measurements` | 3 roky |
-| `search_recipes`, `browse_foods` | 25 položek na stránku |
+| `search_recipes`, `browse_foods`, `browse_activities` | 25 položek na stránku |
 | `apply_day_template` | 7 dnů na volání |
 
 Dny se načítají po čtyřech najednou a každý dotaz na web má limit 20 s: když web neodpoví, nástroj skončí srozumitelnou chybou místo visení, a čtecí nástroj se zastaví i tehdy, když agent volání zruší. Zápisy se nikdy neruší v polovině; po vypršení limitu chyba řekne, že zápis možná proběhl a je třeba ho zkontrolovat. Dny, které už skončily, se v serveru **drží v paměti 5 minut**, takže opakovaný dotaz na delší rozsah je rychlý (30 dní: ~3 s → ~0,2 s). Dnešek a budoucnost se nikdy neukládají, každý zápis přes tento server paměť celou vyprázdní a čtení, která zápis ověřují, ji obcházejí. Změna provedená mimo tento server (v aplikaci) se tedy v minulých dnech může objevit až po uplynutí 5 minut.
@@ -281,11 +292,11 @@ npm run smoke              # pouze čtení
 npm run smoke -- --write   # navíc zápisy, viz níže
 ```
 
-S `--write` se všechny zápisy dějí **jen na zítřek**, který musí být zcela prázdný (jinak se skript zastaví). Zapíše a upraví potravinu, přidá poznámky a aktivitu, zkopíruje jídlo — a všechno zase smaže; zkušební aktivitu dočasně přidá mezi oblíbené a do týdenní rutiny (sobota, neděle) a změní délku zapsané aktivity; uloží zítřek jako šablonu, zapíše ji na pozítří a smaže (všechno zase odstraní); založí zkušební sledování „Obvod krku“ (jen když ho ještě nesledujete), zapíše a smaže hodnotu a nakonec smaže celé zkušební sledování; přesune zkušební položku do jiného jídla a, je-li i pozítří prázdný den, na ten den a zpět; přidá a odebere oblíbenou potravinu, která mezi oblíbenými nebyla, a znovu uloží poslední váhu se stejnou hodnotou. Dočasně také změní pitný režim, vlastní bazál a jeden cíl sacharidů, ověří, že se projevily v cíli deníku, vrátí je a porovná celý blok cílů s původním stavem (včetně kontroly, že uložení profilu nepřidalo záznam váhy). Na konci ověří, že je zítřek zase prázdný. Dnešní ani dřívější dny se nikdy nemění. Návratový kód 1 znamená, že některá kontrola selhala.
+S `--write` se všechny zápisy dějí **jen na zítřek**, který musí být zcela prázdný (jinak se skript zastaví). Zapíše a upraví potravinu, přidá poznámky a aktivitu, zkopíruje jídlo — a všechno zase smaže; zkušební aktivitu dočasně přidá mezi oblíbené a do týdenní rutiny (sobota, neděle) a změní délku zapsané aktivity; uloží zítřek jako šablonu, zapíše ji na pozítří a smaže (všechno zase odstraní); založí zkušební sledování „Obvod krku“ (jen když ho ještě nesledujete), zapíše a smaže hodnotu a nakonec smaže celé zkušební sledování; přesune zkušební položku do jiného jídla a, je-li i pozítří prázdný den, na ten den a zpět; přidá a odebere oblíbenou potravinu, která mezi oblíbenými nebyla, a znovu uloží poslední váhu se stejnou hodnotou. Dočasně také změní pitný režim, vlastní bazál a jeden cíl sacharidů, ověří, že se projevily v cíli deníku, vrátí je a porovná celý blok cílů s původním stavem (včetně kontroly, že uložení profilu nepřidalo záznam váhy). Přepočítá řádky zapsané z vašeho uloženého i z veřejného receptu, změní a odebere jednotlivé suroviny (řádky se zase smažou) a zapíše aktivitu z tabulky aktivit, aby ověřil, jak ji deník připíše. Na konci ověří, že je zítřek zase prázdný. Dnešní ani dřívější dny se nikdy nemění. Návratový kód 1 znamená, že některá kontrola selhala.
 
 ### Co zatím není
 
-Web umí víc, než tu dnes nabízíme. Vědomě chybí: úprava řádků, které už byly z receptu zapsány do deníku (web je upravit neumí; smaže se a zapíše znovu), vlastní potravina uložená do databáze a vlastní aktivita uložená do katalogu (zapisují se jen jednorázově), aktivity v šabloně dne a násobení porcí při zápisu šablony (web je při zkoušce nepřevzal), seznam „nejčastějších aktivit“ (čtení je, ale tvar neprázdného seznamu se nedal ověřit), nastavení hodiny, kdy jste jídlo nebo aktivitu absolvovali, smazání celého sledování měření (jen jednotlivých hodnot), vlastní měření mimo 14 druhů webu, e-mail, heslo a ostatní nastavení účtu, přepínač „aktivity zvyšují potřebu živin“ a nativní XLS/PDF export webu (nahrazuje ho `export_diary_csv`). Pití se zapisuje jako obyčejná potravina (např. „voda čistá“ v mililitrech), zvláštní zápis litrů web nemá.
+Web umí víc, než tu dnes nabízíme. Vědomě chybí: vlastní potravina a aktivita uložená do databáze (web na ně nemá soukromý seznam; jediná cesta je návrh do veřejné databáze, který schvalují moderátoři a pak ho uvidí všichni uživatelé, takže se za vás nepodává; zapisují se jen jednorázově), úspěchy webu (rozdává je jako jednorázová okna), aktivity v šabloně dne a násobení porcí při zápisu šablony (web je při zkoušce nepřevzal), seznam „nejčastějších aktivit“ (čtení je, ale tvar neprázdného seznamu se nedal ověřit), nastavení hodiny, kdy jste jídlo nebo aktivitu absolvovali, smazání celého sledování měření (jen jednotlivých hodnot), vlastní měření mimo 14 druhů webu, e-mail, heslo a ostatní nastavení účtu, přepínač „aktivity zvyšují potřebu živin“ a nativní XLS/PDF export webu (nahrazuje ho `export_diary_csv`). Pití se zapisuje jako obyčejná potravina (např. „voda čistá“ v mililitrech), zvláštní zápis litrů web nemá.
 
 **Sdílení deníku** (Nastavení → Sdílení) web nabízí tak, že další člověk (výživový poradce, rodina) dostane přístup k vašim jídelníčkům, statistikám a poznámkám, případně na omezené období nebo i se zápisem do deníku. Záměrně ho přes agenta nenabízím: je to přístup třetí osoby k zdravotním datům a změnu tohoto druhu má člověk dělat vědomě sám v nastavení webu, ne mimochodem v konverzaci.
 
@@ -501,6 +512,8 @@ u klienta s metadata dokumentem stránka ukazuje doménu, která dokument vydáv
 - **Jak web počítá cíle (změřeno na vlastním účtu).** Udržovací příjem = bazál × úroveň aktivity; v režimu „zhubnout" je cíl o pevných 15 % nižší. Změna úrovně aktivity z 1,2 na 1,375 zvedla cíl z 1 783 na 2 043 kcal, vlastní bazál 1 600 ho snížil na 1 632. **Vlastní kalorický cíl model vypne:** web pak neukazuje udržovací příjem ani deficit a jako „výdej" hlásí samotný cíl. Dny, kdy měl účet vlastní cíl, se proto do odhadu `site_expenditure` v `get_energy_model` nepočítají. Hodnota „computed" ve formuláři profilu se po nastavení vlastního bazálu nepřepočítá, a proto `get_goals` vrací i `in_use_today` z denní bilance. Web ukládá energii v kJ, takže vrácená hodnota se může lišit o 1 (1 750 → 1 749).
 - **`get_energy_model` je odhad, ne měření.** Potřebuje téměř úplný jídelníček a několik vážení za sebou za srovnatelných podmínek; denní výkyvy vody v řádu kilogramu mohou krátké období přebít. Výsledek vždy nese spolehlivost, rozptyl trendu váhy a seznam výhrad. Dny bez zápisu se přeskakují, takže při neúplném zápisu vyjde skutečný příjem i výdej vyšší.
 - **Zápis cílů byl ověřen živě na vlastním účtu**: pitný režim, vlastní bazál a cíl sacharidů se změnily, projevily se v cíli deníku a pak byly vráceny do původního stavu; uložení profilu nepřidalo záznam váhy. Neověřeno: nastavení makra v procentech, změna režimu cíle (zhubnout/udržet/nabrat) a vlastní kalorický cíl se zápisem testoval jen s okamžitým vrácením.
+- **Řádky z receptu jdou upravit, až na jednu výjimku.** `update_recipe_entry` odešle vlastní formulář úpravy z webu a ověřil se živě na řádcích z uloženého i z veřejného receptu: řádek si ponechá id, jídlo i štítek od webu a jeho energie odpovídá novému podílu v rámci zaokrouhlení. U několika receptů web na formulář úpravy odpoví chybou (viděno u receptu, jehož surovina nemá jednotku); nástroj to řekne a řešením je řádek smazat a zapsat znovu. Podíl (porce, gramy, procenta) se počítá z celého receptu, takže recept změněný po zápisu řádku se pro podíl odmítne, ale jednotlivé suroviny jdou měnit dál.
+- **Údaj za minutu v tabulce aktivit není to, co připíše deník.** Hodina aktivity se zapíše jako hodinová hodnota z tabulky bez klidové energie (bazál / 24 na hodinu); změřeno na skutečném účtu u dvou aktivit s přesností na kcal.
 - **Web maže přes obyčejné `GET`.** Proto `delete_*` nástroje před smazáním vždy ověří, že id je v daném dni, a po smazání den načtou znovu.
 - **Bilance.** `planned_deficit` je údaj „Kalorický deficit" z webu, tedy cíl minus udržovací příjem, ne to, jak den skutečně dopadl; skutečný rozdíl je `net_balance` (příjem minus výdej, počítá ho server). Příjem 0 znamená, že se nic nezapsalo; web nerozliší „nejedl jsem nic" od „nezapsal jsem nic", a proto průměry v `get_balance_range` počítají jen dny s nenulovým příjmem. Pokud chybí udržovací příjem, výdej a skutečná bilance jsou `null`; cíl a zbývající příjem mohou být dostupné. `output_days` a `net_balance_days` udávají počet zapsaných dní použitých pro příslušný průměr.
 - **Detail receptu** dohledává výživové hodnoty každé suroviny zvlášť (jeden požadavek na surovinu). Surovina, k níž web hodnoty nedá, má `null` a součet se pak týká jen známých.

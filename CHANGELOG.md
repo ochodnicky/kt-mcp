@@ -8,6 +8,53 @@ listed under **Changed** with what to do about them.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-07
+
+### Added
+
+- **`update_recipe_entry`** changes a diary line that was logged from a recipe
+  (saved or public): either how much of the whole recipe it is now (`portions`,
+  `grams` or `percent`, worked out from the whole recipe as `log_meal` does) or
+  single ingredients (a new amount in g or ml, or removed). It posts the site's
+  own edit form (`/user/meal/edit`); the line keeps its id and meal and gets the
+  site's label ("50%", "2 x porce"). Before this an agent had to delete the line
+  and log it again.
+- **`get_recipe_entry`** lists a recipe line's ingredients with the ids and
+  amounts `update_recipe_entry` needs.
+- **`browse_activities`** pages through the site's activity table
+  (`/tabulka-aktivit`), most used first, with each activity's category and
+  energy per minute for the user's weight. `search_activity` only matches names.
+- **`get_streak`** gives the diary streak as the site shows it and the site's
+  calendar of a month: each day near the energy goal, over it, under it or empty.
+- Live checks for all four in `scripts/smoke.mjs`, including re-scaling and
+  ingredient changes on lines from a saved and from a public recipe, and an
+  activity from the table logged and deleted again.
+
+### Changed
+
+- `update_diary_entry` no longer says the site cannot change recipe lines; it
+  points to `update_recipe_entry`.
+- The tool list is about 67 800 characters with the four new tools; the size
+  test now allows 68 000.
+
+### Not added, and why
+
+- **Custom foods and activities saved to the database.** The site has no private
+  list for them. Its only route is a suggestion to the public database, which
+  moderators review and every user then sees, so it is not made on the user's
+  behalf.
+- **Achievements.** The site hands them out as one-time pop-ups, which cannot be
+  read back, so only the streak is offered.
+
+### Found out
+
+- The site does not credit an activity at the table's per-minute figure: an
+  hour is logged as the hourly figure minus the resting energy (basal / 24 per
+  hour). The smoke test checks this on the real account.
+- For a few recipes the site answers the edit form with a server error
+  (seen on a recipe whose ingredient has no unit); `update_recipe_entry` then
+  refuses with advice to delete and log again.
+
 ## [0.3.0] - 2026-12-07
 
 ### Added
