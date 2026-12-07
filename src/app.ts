@@ -47,7 +47,7 @@ export function buildServer(kt: KtClient): McpServer {
       name: 'kaloricketabulky',
       title: 'Kalorické tabulky',
       version: VERSION,
-      websiteUrl: 'https://github.com/stany9g/kt-mcp',
+      websiteUrl: 'https://github.com/ochodnicky/kt-mcp',
     },
     {
       instructions: SERVER_INSTRUCTIONS,
