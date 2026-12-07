@@ -141,7 +141,7 @@ dynamic client registration) for the kaloricketabulky.cz diary, with 59 tools
 and 3 prompts for searching and logging food, recipes, activities, notes,
 weight, goals, statistics, measurements and day templates.
 
-[Unreleased]: https://github.com/stany9g/kt-mcp/compare/v0.2.1...HEAD
-[0.2.1]: https://github.com/stany9g/kt-mcp/compare/v0.2.0...v0.2.1
-[0.2.0]: https://github.com/stany9g/kt-mcp/compare/v0.1.0...v0.2.0
-[0.1.0]: https://github.com/stany9g/kt-mcp/releases/tag/v0.1.0
+[Unreleased]: https://github.com/ochodnicky/kt-mcp/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/ochodnicky/kt-mcp/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/ochodnicky/kt-mcp/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/ochodnicky/kt-mcp/releases/tag/v0.1.0
