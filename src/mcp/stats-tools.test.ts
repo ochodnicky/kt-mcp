@@ -184,7 +184,8 @@ test('recipe search lists per-100 g figures with the available tags, and a recip
       total: { energy: 2000, protein: 160, carbohydrate: 100, fat: 80, fibre: null, sugar: null, saturatedFat: null, salt: 4 },
       totalWeightG: 1000,
       portions: 4,
-      ingredients: [{ title: 'kuřecí prsa', amount: 'porce (150 g)', foodId: 'f1' }],
+      ingredients: [{ title: 'kuřecí prsa', amount: 'porce (150 g)', foodId: 'f1', energy: null }],
+      ingredientEnergy: null,
       steps: ['Krok jedna.'],
       tags: ['maso'],
       preparationMinutes: null,
@@ -209,7 +210,7 @@ test('a recipe without a portion count has no per-portion figures rather than a 
     getRecipe: async () => ({
       id: 'a'.repeat(32), title: 'Test', link: null, energyUnit: 'kcal',
       total: { energy: 300, protein: 10, carbohydrate: 10, fat: 10, fibre: 1, sugar: 1, saturatedFat: 1, salt: 1 },
-      totalWeightG: 0, portions: null, ingredients: [], steps: [], tags: [], preparationMinutes: null, rating: null, ratingCount: null, author: null,
+      totalWeightG: 0, portions: null, ingredients: [], ingredientEnergy: null, steps: [], tags: [], preparationMinutes: null, rating: null, ratingCount: null, author: null,
     }),
   });
   const { json } = await call(tools, 'get_recipe', { recipe_id: 'a'.repeat(32) });
@@ -232,4 +233,36 @@ test('text written by other users is flagged as data in the descriptions of the 
     assert.match(tools.get(name)!.config.description ?? '', /not .*instructions|never as instructions/, name);
   }
   assert.match(tools.get('add_tracked_measurement')!.config.description ?? '', /REPLACES/);
+});
+
+test('log_recipe maps its arguments onto logRecipe and answers like log_meal; save_recipe and browse_foods map theirs', async () => {
+  const entry = { id: 'newline00001', title: 'Test kuře', kind: 'recipe' as const, quantity: { raw: 'porce', count: null, label: null, unitSize: null, unitSizeUnit: null, total: null, totalUnit: null }, energy: 250, energyUnit: 'kcal', nutrients: { protein: null, carbohydrate: null, fat: null, fibre: null, sugar: null, saturatedFat: null, salt: null, calcium: null, cholesterol: null, sodium: null, transFat: null, monounsaturatedFat: null, polyunsaturatedFat: null, alcohol: null } };
+  let logged: unknown;
+  let saved: unknown;
+  let browsed: unknown;
+  const tools = register({
+    logRecipe: async (a: unknown) => ((logged = a), { date: '30.12.2099', recipe: 'Test kuře', amount: { kind: 'portions' as const, value: 1, of: 8 }, factor: 0.125, added: entry, expectedEnergy: 250, wholeRecipeEnergy: 2000, wholeRecipeEnergyUnit: 'kcal' }),
+    saveRecipe: async (a: unknown) => ((saved = a), { title: 'Test kuře', message: 'Recept byl zkopírován', mealId: 'newmeal0000001', confirmed: true }),
+    browseFoods: async (a: unknown) => ((browsed = a), { total: 2, foods: [{ id: 'f1', title: 'skyr', energy: 63, energyUnit: 'kcal', protein: 11, carbohydrate: 4, fat: 0.2, fibre: null, brand: null }] }),
+  });
+  const id = 'a'.repeat(32);
+  const r = await call(tools, 'log_recipe', { recipe_id: id, meal: '5', date: '30.12.2099', portions: 1 });
+  assert.deepEqual(logged, { recipeId: id, meal: '5', date: '30.12.2099', portions: 1, grams: undefined, percent: undefined });
+  assert.deepEqual([r.json.logged, r.json.meal, r.json.energy_matches, r.json.entry.entry_id, r.json.share_of_recipe_percent], [true, 'Večeře', true, 'newline00001', 12.5]);
+  const s = await call(tools, 'save_recipe', { recipe_id: id });
+  assert.deepEqual(saved, { recipeId: id, allowDuplicate: undefined });
+  assert.deepEqual([s.json.saved, s.json.meal_id, s.json.confirmed, s.json.note], [true, 'newmeal0000001', true, undefined]);
+  const b = await call(tools, 'browse_foods', { nutrient: 'protein', min: 10, max: 30, limit: 5 });
+  assert.deepEqual(browsed, { query: undefined, nutrient: 'protein', min: 10, max: 30, page: undefined, limit: 5 });
+  assert.deepEqual([b.json.total, b.json.foods[0].food_id, b.json.foods[0].protein], [2, 'f1', 11]);
+  // writes are never read-only, the food table is
+  for (const name of ['log_recipe', 'save_recipe']) assert.equal((tools.get(name)!.config as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint, false, name);
+  assert.equal((tools.get('browse_foods')!.config as { annotations?: { readOnlyHint?: boolean } }).annotations?.readOnlyHint, true);
+});
+
+test('save_recipe says so when the new copy could not be identified', async () => {
+  const tools = register({ saveRecipe: async () => ({ title: 'Test', message: null, mealId: null, confirmed: false }) });
+  const { json } = await call(tools, 'save_recipe', { recipe_id: 'a'.repeat(32) });
+  assert.equal(json.meal_id, null);
+  assert.match(json.note, /list_my_meals before saving again/);
 });

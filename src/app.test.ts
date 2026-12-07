@@ -158,7 +158,7 @@ test('DCR client: full flow, a 2025-era MCP client lists and calls tools', async
   assert.match(client.getNegotiatedProtocolVersion() ?? '', /^2025-/);
   assert.equal(client.getServerVersion()?.version, VERSION);
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 54);
+  assert.equal(tools.length, 57);
   const result = (await client.callTool({ name: 'get_day_balance', arguments: { date: '10.11.2026' } })) as { structuredContent?: { net_balance?: number } };
   assert.equal(result.structuredContent?.net_balance, -700);
   await client.close();
@@ -170,7 +170,7 @@ test('CIMD client: a URL client_id works without registration, and a 2026-07-28 
   await client.connect(new StreamableHTTPClientTransport(mcpUrl, { requestInit: { headers: { Authorization: `Bearer ${tokens.access_token}` } } }));
   assert.equal(client.getNegotiatedProtocolVersion(), '2026-07-28');
   const { tools } = await client.listTools();
-  assert.equal(tools.length, 54);
+  assert.equal(tools.length, 57);
   assert.deepEqual(tools.map(t => t.name).slice(0, 3), ['search_food', 'get_food_portions', 'get_food_nutrition'], 'tools/list is in registration order');
   const result = (await client.callTool({ name: 'get_day_balance', arguments: { date: '10.11.2026' } })) as { structuredContent?: { net_balance?: number } };
   assert.equal(result.structuredContent?.net_balance, -700);
