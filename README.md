@@ -51,7 +51,9 @@ Jakmile je agent připojený, přestane být zapisování jídel otravným prokl
 
 - **Zeptejte se webu na jeho vlastní rozbor.** „Jak plním cíle za posledních 14 dní?" `get_goal_analysis` vrátí průměry proti cílům, největší zdroje bílkovin či tuku a tipy, které web sám odvodil. Stejně jde zjistit, jestli dost pijete (`get_hydration`).
 
-- **Najděte recept podle čísel.** „Najdi večeři do 500 kcal na porci s aspoň 35 g bílkovin do 30 minut." `search_recipes` hledá ve veřejných receptech, `get_recipe` ukáže suroviny, postup a výživu na porci.
+- **Najděte recept podle čísel.** „Najdi večeři do 500 kcal na porci s aspoň 35 g bílkovin do 30 minut." `search_recipes` hledá ve veřejných receptech, `get_recipe` ukáže suroviny, postup a výživu na porci a `log_recipe` ho zapíše do jídelníčku — klidně na zítřek nebo na příští týden, takže se podle něj dá plánovat. Chcete-li ho mít v ruce natrvalo, `save_recipe` ho zkopíruje do vašich receptů.
+
+- **Najděte potravinu podle živin.** „Které potraviny mají hodně bílkovin a do 100 kcal?" `browse_foods` filtruje tabulku potravin podle rozsahu jedné živiny na 100 g (a volitelně názvu), nejpoužívanější první. `search_food` hledá jen podle názvu.
 
 - **Opravte, kam jste to zapsali.** „Ten tvaroh patří k snídani, ne k obědu." `move_diary_entry` položku přesune, bez mazání a nového zápisu.
 
@@ -66,6 +68,7 @@ Nástroje, které **mění deník**, jsou označené ✏️. Agent by je měl vo
 | Nástroj | Účel |
 |---|---|
 | `search_food` | Najde potraviny podle českého názvu nebo 13místného EAN kódu. Vrací id potraviny, které potřebují ostatní nástroje. |
+| `browse_foods` (`query`, `nutrient`, `min`, `max`, `page`, `limit`) | Tabulka potravin podle rozsahu jedné živiny na 100 g (energie, bílkoviny, sacharidy, tuky, vláknina), volitelně s názvem; nejpoužívanější první. Energie je v jednotce vašeho účtu. Záznamy s nulami mohou být neúplné, výběr ověřte přes `get_food_nutrition`. Pouze čtení. |
 | `get_food_portions` | Vypíše přirozené porce potraviny (`kus (55 g)`, `velký kus (60 g)`), takže „3 vejce" se zapíšou jako tři kusy, ne odhadnutá váha. |
 | `get_food_nutrition` | Kalorie a makra pro dané množství, přepočítané samotným webem. Pouze čtení. |
 | `log_food` ✏️ | Zapíše záznam o jídle do jídelníčku. |
@@ -154,7 +157,9 @@ Recepty ostatních uživatelů z `kaloricketabulky.cz/recepty`. Nejsou to vaše 
 | Nástroj | Účel |
 |---|---|
 | `search_recipes` (`query`, `tags`, `sort`, `nutrient`, `min`, `max`, `max_preparation_minutes`, `page`, `limit`) | Hledání podle názvu, štítků (večeře, vegan, bez laktózy…), rozsahu jedné živiny na 100 g a doby přípravy. Řadí podle hodnocení, novosti nebo oblíbenosti. Vrací hodnoty **na 100 g**, počet všech shod a seznam štítků. Pouze čtení. |
-| `get_recipe` | Jeden recept: suroviny s množstvím, postup, štítky, doba přípravy, hodnocení a výživa za celý recept, na porci (jen když autor uvedl počet porcí) a na 100 g. Nic nezapisuje; k jídlu ho zapište přes `log_food` nebo uložte přes `create_meal`. Pouze čtení. |
+| `get_recipe` | Jeden recept: suroviny s množstvím, postup, štítky, doba přípravy, hodnocení a výživa za celý recept, na porci (jen když autor uvedl počet porcí) a na 100 g. Nic nezapisuje; k jídlu ho zapište přes `log_recipe`, k uložení použijte `save_recipe`. Pouze čtení. |
+| `log_recipe` ✏️ | Zapíše veřejný recept jako jeden záznam na libovolný den (i budoucí, pro plánování) a do libovolného jídla: celý, nebo jeho část podle `portions`, `grams` či `percent`, stejně jako `log_meal`. Dělá totéž co tlačítko „přidat do jídelníčku“ na stránce receptu; nic se neukládá do vašich receptů. Výsledek se porovná s energií surovin. **Neidempotentní.** |
+| `save_recipe` ✏️ | Zkopíruje veřejný recept do vašich uložených receptů (Moje jídla) a vrátí nové `meal_id`, které funguje s `log_meal`. Odmítne to, pokud už máte recept se stejným názvem (`allow_duplicate` to povolí). **Neidempotentní.** |
 
 ### Prompty
 
@@ -222,6 +227,9 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 | „Přesuň večeři z dneška na zítřek." | `get_day_entries` → `move_diary_entry` s `to_date` |
 | „Najdi večeři do 500 kcal na 100 g s aspoň 10 g bílkovin." | `search_recipes` |
 | „Jak se dělá ten recept a kolik má kcal na porci?" | `get_recipe` |
+| „Zapiš mi ten recept k večeři na pátek, jednu porci." | `search_recipes` → `get_recipe` → `log_recipe` s `portions` = 1 a `date` (po potvrzení) |
+| „Ten recept si ulož, budu ho dělat často." | `save_recipe` |
+| „Které potraviny mají aspoň 20 g bílkovin a do 100 kcal?" | `browse_foods` |
 | „Co obvykle cvičím?" | `list_my_activities` (`source: "frequent"`) |
 | „Dal jsem si v restauraci řízek s bramborami, odhadem 900 kcal, a 40 g bílkovin." | `log_custom_food` |
 | „Zapiš hodinu tance, hodinky ukázaly 380 kcal." | `log_custom_activity` |
@@ -257,7 +265,7 @@ Klienti, které MCP prompty podporují, je nabídnou jako hotové zkratky:
 | `get_nutrient_ranking`, `get_balance_range` | 90 dní (vrací jen agregáty) |
 | `get_goal_analysis`, `get_hydration` | 366 dní (web počítá sám, jedním dotazem) |
 | `list_tracked_measurements` | 3 roky |
-| `search_recipes` | 25 receptů na stránku |
+| `search_recipes`, `browse_foods` | 25 položek na stránku |
 | `apply_day_template` | 7 dnů na volání |
 
 Dny se načítají po čtyřech najednou a každý dotaz na web má limit 20 s: když web neodpoví, nástroj skončí srozumitelnou chybou místo visení, a čtecí nástroj se zastaví i tehdy, když agent volání zruší. Zápisy se nikdy neruší v polovině; po vypršení limitu chyba řekne, že zápis možná proběhl a je třeba ho zkontrolovat. Dny, které už skončily, se v serveru **drží v paměti 5 minut**, takže opakovaný dotaz na delší rozsah je rychlý (30 dní: ~3 s → ~0,2 s). Dnešek a budoucnost se nikdy neukládají, každý zápis přes tento server paměť celou vyprázdní a čtení, která zápis ověřují, ji obcházejí. Změna provedená mimo tento server (v aplikaci) se tedy v minulých dnech může objevit až po uplynutí 5 minut.

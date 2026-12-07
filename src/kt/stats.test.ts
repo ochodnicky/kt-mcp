@@ -542,7 +542,8 @@ test('a recipe detail has ingredients, steps and the whole-recipe nutrition, and
   assert.equal(r.total.energy, 2301);
   assert.equal(r.portions, 8);
   assert.equal(r.preparationMinutes, 45);
-  assert.deepEqual(r.ingredients, [{ title: 'kuřecí prsa', amount: 'porce (150 g)', foodId: 'f1' }]);
+  assert.deepEqual(r.ingredients, [{ title: 'kuřecí prsa', amount: 'porce (150 g)', foodId: 'f1', energy: null }]);
+  assert.equal(r.ingredientEnergy, null, 'no energy on the rows, so no sum');
   assert.deepEqual(r.steps, ['Krok jedna.', 'Krok dvě.']);
   assert.deepEqual(r.tags, ['maso', 'večeře']);
   assert.equal(JSON.stringify(r).includes('example.invalid'), false);

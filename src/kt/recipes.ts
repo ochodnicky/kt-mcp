@@ -93,7 +93,12 @@ export interface RecipeDetail {
   totalWeightG: number | null;
   /** How many portions the author divides it into; null when the author gave none. */
   portions: number | null;
-  ingredients: Array<{ title: string; amount: string | null; foodId: string | null }>;
+  ingredients: Array<{ title: string; amount: string | null; foodId: string | null; energy: number | null }>;
+  /**
+   * The ingredient rows' energy added up, or null when a row has none. The recipe's own headline energy is what the
+   * author stored and can be a few percent off; the diary line the site writes is built from the ingredients.
+   */
+  ingredientEnergy: number | null;
   steps: string[];
   tags: string[];
   preparationMinutes: number | null;
@@ -116,8 +121,10 @@ export function parseRecipeDetail(data: unknown): RecipeDetail {
       title: food['title'],
       amount: typeof raw['unit'] === 'string' ? raw['unit'] : null,
       foodId: typeof food['id'] === 'string' ? food['id'] : null,
+      energy: parseCzechNumber(food['energy']),
     };
   });
+  const ingredientEnergy = ingredients.length > 0 && ingredients.every(i => i.energy !== null) ? ingredients.reduce((sum, i) => sum + i.energy!, 0) : null;
   const steps = Array.isArray(data['description']) ? (data['description'] as unknown[]).filter((s): s is string => typeof s === 'string').map(stripTags).filter(Boolean) : [];
   const tags = Array.isArray(data['tags'])
     ? (data['tags'] as unknown[]).flatMap(t => (isRecord(t) && typeof t['title'] === 'string' ? [t['title']] : []))
@@ -141,6 +148,7 @@ export function parseRecipeDetail(data: unknown): RecipeDetail {
     totalWeightG: num('totalWeight'),
     portions: portions !== null && portions > 0 ? portions : null,
     ingredients,
+    ingredientEnergy,
     steps,
     tags,
     preparationMinutes: num('preparationTime'),

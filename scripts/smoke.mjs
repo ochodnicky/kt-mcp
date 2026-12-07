@@ -11,7 +11,7 @@
  * and activity created is deleted again; a favourite is added and removed for a
  * food that was not one; the latest weight is re-saved with its own value; a test
  * body-measurement tracker is started and removed again (only when none of that
- * kind exists); a test activity is favourited and used as a weekly routine, an activity's duration is changed, a day is saved as a template and written to the day after tomorrow (all removed again); own food and own activity lines are logged, a throwaway saved recipe is created, edited and deleted (your own recipes are never touched); a test line is moved between meals and, if the day after
+ * kind exists); a test activity is favourited and used as a weekly routine, an activity's duration is changed, a day is saved as a template and written to the day after tomorrow (all removed again); own food and own activity lines are logged, a throwaway saved recipe is created, edited and deleted (your own recipes are never touched); a public recipe is logged whole and in part, saved to your meals and the copy deleted again; a test line is moved between meals and, if the day after
  * tomorrow is also empty, to that day and back; and a few goal values (drinking goal, own basal, one carbohydrate goal) are changed
  * and put back, with the whole goals block compared to its snapshot.
  * The run ends by checking that tomorrow is empty again. Nothing on today or
@@ -71,7 +71,7 @@ ok('second pass is served from the cache', Date.now() - t1 < (t1 - t0) / 2 + 50,
 
 section('Balance and weight');
 const bal = await client.getDayBalance(today);
-ok('balance has energy figures', bal.intake !== null && bal.output !== null, `intake ${bal.intake}, output ${bal.output}, target ${bal.target}, net ${bal.netBalance} ${bal.energyUnit}`);
+ok('balance has energy figures', bal.intake !== null && bal.target !== null, `intake ${bal.intake}, output ${bal.output}, target ${bal.target}, net ${bal.netBalance} ${bal.energyUnit}`);
 ok('nutrient goals present', bal.nutrients.some(n => n.code === 'protein' && n.goal !== null), bal.nutrients.filter(n => ['protein', 'carbohydrate', 'fat'].includes(n.code)).map(n => `${n.code} ${n.actual}/${n.goal} ${n.unit}`).join(', '));
 const balRange = summarizeBalances(await client.getBalanceRange(shift(today, -13), today));
 ok('14-day balance averages', balRange.days.logged > 0 && balRange.averageIntake !== null, `${balRange.days.logged} logged days, avg intake ${balRange.averageIntake}, avg net ${balRange.averageNetBalance}`);
@@ -129,6 +129,12 @@ if (found.recipes[0]) {
 const calciumFromEntries = lines.every(l => l.nutrients.calcium === null) ? null : lines.reduce((sum, l) => sum + (l.nutrients.calcium ?? 0), 0) * 1000;
 const calciumGoal = bal.nutrients.find(n => n.code === 'calcium');
 ok('calcium from the entries matches the site\'s day balance (mg)', calciumFromEntries === null || calciumGoal?.actual === null || Math.abs(calciumFromEntries - calciumGoal.actual) / Math.max(calciumGoal.actual, 1) < 0.02, `${calciumFromEntries?.toFixed(0)} vs ${calciumGoal?.actual} ${calciumGoal?.unit}`);
+
+const browsed = await client.browseFoods({ nutrient: 'protein', min: 20, max: 100, limit: 5 });
+ok('food table by protein range', browsed.total > 0 && browsed.foods.length > 0 && browsed.foods.every(f => f.protein !== null && f.protein >= 19.9), `${browsed.total} matches, first "${browsed.foods[0]?.title}"`);
+const lowKcal = await client.browseFoods({ query: 'jogurt', nutrient: 'energy', max: 80, limit: 5 });
+ok('food table by name and energy ceiling', lowKcal.foods.every(f => f.energy !== null && f.energy <= 80.5), `${lowKcal.total} matches`);
+if (browsed.foods[0]) ok('a food from the table works with get_food_portions', (await client.getFoodDetail(browsed.foods[0].id)).units.length > 0);
 
 section('Favourite and regular activities, day templates (read-only)');
 const favActs = await client.listFavoriteActivities();
@@ -483,6 +489,56 @@ if (WRITE) {
         for (const mm of x.meals) for (const e of mm.entries) await client.deleteDiaryEntry({ date: tomorrow, entryId: e.id }).catch(err => ok('cleanup entry', false, err.message));
         ok('the test day is empty again after the recipe lines', (await client.getDayEntries(tomorrow, { fresh: true })).entryCount === 0);
         ok('the recipe itself is unchanged', (await client.listMeals()).find(x2 => x2.id === m.id)?.energy === m.energy);
+      }
+    }
+  }
+
+  // a public recipe: logged whole and in part on the test day, then saved to my meals and that copy deleted again
+  {
+    const candidates = (await client.searchRecipes({ sort: 'most_used', limit: 25 })).recipes;
+    let pick = null;
+    for (const c of candidates) {
+      const d = await client.getRecipe(c.id);
+      if (d.portions !== null && d.portions > 1 && d.total.energy !== null && d.total.energy > 0 && d.ingredients.length > 0) { pick = d; break; }
+    }
+    if (!pick) {
+      console.log('SKIP  no public recipe with a portion count — log_recipe not tested');
+    } else {
+      // The line is built from the ingredient rows; the author's headline figure can be a few percent off.
+      const ref = pick.ingredientEnergy ?? pick.total.energy;
+      try {
+        const whole = await client.logRecipe({ recipeId: pick.id, meal: '1', date: tomorrow });
+        ok('a public recipe logged whole has its full energy', whole.added !== null && Math.abs(whole.added.energy - ref) <= Math.max(3, ref * 0.03), `${whole.added?.energy} vs ${ref} ${pick.energyUnit} (headline ${pick.total.energy}), shown as "${whole.added?.quantity.raw}"`);
+        const one = await client.logRecipe({ recipeId: pick.id, meal: '3', date: tomorrow, portions: 1 });
+        ok('one portion of a public recipe has its share of the energy', one.added !== null && Math.abs(one.added.energy - ref / pick.portions) <= Math.max(3, (ref / pick.portions) * 0.03), `${one.added?.energy} vs ${(ref / pick.portions).toFixed(1)}, shown as "${one.added?.quantity.raw}"`);
+        const day = await client.getDayEntries(tomorrow, { fresh: true });
+        ok('both lines are in the diary under the recipe\'s title', day.entryCount === 2 && day.meals.flatMap(m => m.entries).every(e => e.title === pick.title));
+      } catch (e) {
+        ok('public recipe logging completed', false, e.message);
+      } finally {
+        const x = await client.getDayEntries(tomorrow, { fresh: true });
+        for (const mm of x.meals) for (const e of mm.entries) await client.deleteDiaryEntry({ date: tomorrow, entryId: e.id }).catch(err => ok('cleanup entry', false, err.message));
+        ok('the test day is empty again after the public recipe lines', (await client.getDayEntries(tomorrow, { fresh: true })).entryCount === 0);
+      }
+      const mealsBefore2 = await client.listMeals();
+      if (mealsBefore2.some(m => m.title.trim().toLowerCase() === pick.title.trim().toLowerCase())) {
+        console.log('SKIP  a saved recipe with the same title exists — save_recipe not tested');
+      } else {
+        let copy = null;
+        try {
+          copy = await client.saveRecipe({ recipeId: pick.id });
+          ok('the public recipe is saved to my meals', copy.confirmed === true && copy.mealId !== null, `"${copy.message}"`);
+          const d = copy.mealId ? await client.getMealDetails(copy.mealId) : null;
+          ok('the saved copy has the recipe\'s ingredients', d !== null && d.ingredients.length > 0 && d.title === pick.title, `${d?.ingredients.length} ingredients`);
+          await client.saveRecipe({ recipeId: pick.id }).then(() => ok('saving the same recipe again is refused', false), e => ok('saving the same recipe again is refused', /already exists/.test(e.message)));
+        } catch (e) {
+          ok('public recipe save completed', false, e.message);
+        } finally {
+          const now = await client.listMeals();
+          for (const m of now) if (!mealsBefore2.some(b => b.id === m.id)) await client.deleteMeal(m.id).catch(err => ok('cleanup saved copy', false, err.message));
+          const left = await client.listMeals();
+          ok('my saved recipes are as before', left.length === mealsBefore2.length && left.every(m => mealsBefore2.some(b => b.id === m.id)), `${left.length} recipes`);
+        }
       }
     }
   }

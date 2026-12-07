@@ -51,7 +51,9 @@ Once connected, food logging stops being a chore of tapping through search scree
 
 - **Ask the site for its own analysis.** "How am I meeting my goals over the last 14 days?" `get_goal_analysis` returns averages against goals, the biggest sources of protein or fat and the tips the site derived. The same goes for whether you drink enough (`get_hydration`).
 
-- **Find a recipe by the numbers.** "Find a dinner under 500 kcal per portion with at least 35 g of protein in 30 minutes." `search_recipes` searches the public recipes, `get_recipe` shows the ingredients, steps and nutrition per portion.
+- **Find a recipe by the numbers.** "Find a dinner under 500 kcal per portion with at least 35 g of protein in 30 minutes." `search_recipes` searches the public recipes, `get_recipe` shows the ingredients, steps and nutrition per portion, and `log_recipe` logs it to the diary, on any day including a future one, so it works for planning. To keep it, `save_recipe` copies it into your own recipes.
+
+- **Find a food by its nutrients.** "Which foods have a lot of protein and under 100 kcal?" `browse_foods` filters the food table by the range of one nutrient per 100 g (and optionally a name), most used first. `search_food` only matches names.
 
 - **Fix where you logged something.** "That quark belongs to breakfast, not lunch." `move_diary_entry` moves the line, with no delete and re-log.
 
@@ -66,6 +68,7 @@ Tools that **change the diary** are marked ✏️. The agent should call them on
 | Tool | Purpose |
 |---|---|
 | `search_food` | Find foods by Czech name or 13-digit EAN barcode. Returns the food id the other tools need. |
+| `browse_foods` (`query`, `nutrient`, `min`, `max`, `page`, `limit`) | The food table by the range of one nutrient per 100 g (energy, protein, carbohydrate, fat, fibre), optionally with a name; most used first. Energy is in your account's unit. Entries with zeros may be incomplete: verify a pick with `get_food_nutrition`. Read-only. |
 | `get_food_portions` | List a food's natural portion units (`kus (55 g)`, `velký kus (60 g)`) so "3 eggs" logs as three pieces rather than an estimated weight. |
 | `get_food_nutrition` | Calories and macros for a quantity, scaled by the site itself. Read-only. |
 | `log_food` ✏️ | Write an eating record into the diary. |
@@ -154,7 +157,9 @@ Recipes published by other users at `kaloricketabulky.cz/recepty`. These are not
 | Tool | Purpose |
 |---|---|
 | `search_recipes` (`query`, `tags`, `sort`, `nutrient`, `min`, `max`, `max_preparation_minutes`, `page`, `limit`) | Search by name, tags (dinner, vegan, lactose-free, …), a range of one nutrient per 100 g and preparation time. Sorted by rating, newest or most used. Returns figures **per 100 g**, the total number of matches and the list of tags. Read-only. |
-| `get_recipe` | One recipe: ingredients with amounts, steps, tags, preparation time, rating and nutrition for the whole recipe, per portion (only when the author gave a portion count) and per 100 g. It logs nothing; to eat it, use `log_food`, or save it with `create_meal`. Read-only. |
+| `get_recipe` | One recipe: ingredients with amounts, steps, tags, preparation time, rating and nutrition for the whole recipe, per portion (only when the author gave a portion count) and per 100 g. It logs nothing; to eat it, use `log_recipe`, to keep it `save_recipe`. Read-only. |
+| `log_recipe` ✏️ | Log a public recipe into the diary as one entry, on any day (a future one too, for planning) and in any meal: the whole recipe, or a part of it by `portions`, `grams` or `percent`, as `log_meal` does. It does what the "add to diary" button on a recipe page does; nothing is saved to your recipes. The result is checked against the energy of the ingredients. **Not idempotent.** |
+| `save_recipe` ✏️ | Copy a public recipe into your saved recipes (My meals) and return the new `meal_id`, which works with `log_meal`. Refused when you already have a recipe with the same title (`allow_duplicate` overrides that). **Not idempotent.** |
 
 ### Prompts
 
@@ -222,6 +227,9 @@ Clients that support MCP prompts offer these as ready-made shortcuts:
 | "Move dinner from today to tomorrow." | `get_day_entries` → `move_diary_entry` with `to_date` |
 | "Find a dinner under 500 kcal per 100 g with at least 10 g of protein." | `search_recipes` |
 | "How is that recipe made, and how many kcal per portion?" | `get_recipe` |
+| "Log that recipe for Friday's dinner, one portion." | `search_recipes` → `get_recipe` → `log_recipe` with `portions` = 1 and `date` (after confirming) |
+| "Save that recipe, I'll make it often." | `save_recipe` |
+| "Which foods have at least 20 g of protein and under 100 kcal?" | `browse_foods` |
 | "What do I usually exercise?" | `list_my_activities` (`source: "frequent"`) |
 | "I had a schnitzel with potatoes in a restaurant, about 900 kcal and 40 g of protein." | `log_custom_food` |
 | "Log an hour of dancing, my watch showed 380 kcal." | `log_custom_activity` |
@@ -257,7 +265,7 @@ Clients that support MCP prompts offer these as ready-made shortcuts:
 | `get_nutrient_ranking`, `get_balance_range` | 90 days (aggregates only) |
 | `get_goal_analysis`, `get_hydration` | 366 days (the site computes it, in one request) |
 | `list_tracked_measurements` | 3 years |
-| `search_recipes` | 25 recipes per page |
+| `search_recipes`, `browse_foods` | 25 items per page |
 | `apply_day_template` | 7 days per call |
 
 Days are fetched four at a time and every request to the site has a 20 s limit: when the site does not answer, the tool ends with a clear error instead of hanging, and a read-only tool also stops when the agent cancels the call. Writes are never abandoned half-way; after a timeout the error says the write may have landed and should be checked. Days that are over are **kept in memory for 5 minutes**, so a repeated query over a long range is fast (30 days: ~3 s → ~0.2 s). Today and the future are never cached, every write made through this server empties the cache, and the reads that verify a write bypass it. A change made outside this server (in the app) can therefore take up to 5 minutes to show in past days.

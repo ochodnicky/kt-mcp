@@ -37,7 +37,8 @@ export const SERVER_INSTRUCTIONS =
   'What they ate: get_day_entries (one day), get_diary_range (several days), get_nutrient_ranking (top sources); trends: get_balance_range and get_weight_history. ' +
   'Goals, deficit, basal metabolism or macros: get_goals first; get_goal_analysis for "how am I doing"; get_energy_model when the weight is not moving as expected. ' +
   'Not in the database: log_custom_food / log_custom_activity. log_meal logs a saved recipe whole or in part (portions, grams or percent); never log a part by logging the whole recipe. ' +
-  'search_recipes / get_recipe read the public recipe catalogue, not the user\'s own saved recipes (list_my_meals). ' +
+  'search_recipes / get_recipe read the public recipe catalogue, not the user\'s own saved recipes (list_my_meals); log_recipe logs a catalogue recipe (whole or a share, also on a future day for planning) and save_recipe copies one into the user\'s own meals. ' +
+  'browse_foods finds foods by a nutrient range (search_food only matches names). ' +
   'Every tool that is not read-only writes to the real diary or settings: confirm first when anything is ambiguous, explain update_goals and add_regular_activity changes before making them, and never retry a write blindly — check with get_day_entries first.';
 
 /** One MCP server instance with every tool and prompt; the HTTP handler builds one per request. */

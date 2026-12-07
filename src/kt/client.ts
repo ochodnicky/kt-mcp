@@ -49,6 +49,7 @@ import {
   parseRecipeSearch,
   parseRecipeTags,
 } from './recipes.js';
+import { type FoodBrowseResult, parseFoodBrowse } from './browse.js';
 import { KtAuthError, KtError, KtTimeoutError, currentCallContext, isFatal, outsideCallContext, isRecord, mapLimit, parseCzechNumber, pragueDate, shiftDate } from './util.js';
 
 export { KtAuthError, KtError, parseCzechNumber, pragueDate };
@@ -1692,16 +1693,32 @@ export class KtClient {
    * or `percent` may be given.
    */
   async logMeal(args: { mealId: string; meal: MealId; date?: string; portions?: number; grams?: number; percent?: number }): Promise<LoggedMeal> {
+    return this.logRecipeForm('saved', args);
+  }
+
+  /**
+   * Logs a recipe from the public catalogue (`/recepty`) into the diary, whole or a part of it. The site's recipe page
+   * does the same with its "add to diary" dialog: the form for the recipe is fetched, scaled in the same way as for a
+   * saved recipe and posted to `/user/recipe/add`. Nothing is saved to "my meals"; the diary line carries the recipe.
+   */
+  async logRecipe(args: { recipeId: string; meal: MealId; date?: string; portions?: number; grams?: number; percent?: number }): Promise<LoggedMeal> {
+    return this.logRecipeForm('public', { ...args, mealId: args.recipeId });
+  }
+
+  private async logRecipeForm(
+    origin: 'saved' | 'public',
+    args: { mealId: string; meal: MealId; date?: string; portions?: number; grams?: number; percent?: number },
+  ): Promise<LoggedMeal> {
     const date = args.date === undefined ? todayCzech() : assertCalendarDate(args.date);
     const given = [args.portions, args.grams, args.percent].filter(v => v !== undefined);
     if (given.length > 1) throw new KtError('Give only one of portions, grams or percent');
     for (const [name, v] of [['portions', args.portions], ['grams', args.grams], ['percent', args.percent]] as const) {
       if (v !== undefined && (!Number.isFinite(v) || v <= 0)) throw new KtError(`${name} must be a number above 0`);
     }
-    const id = assertHexId(args.mealId, 'recipe id', 'use an id from list_my_meals');
+    const id = origin === 'saved' ? assertHexId(args.mealId, 'recipe id', 'use an id from list_my_meals') : assertRecipeId(args.mealId);
     const form = await this.authed(`/user/meal/add/form/${id}?format=json`);
     if (!isRecord(form) || typeof form['guid'] !== 'string' || !Array.isArray(form['foodstuff']) || form['foodstuff'].length === 0) {
-      throw new KtError(`log meal: unknown recipe id ${id}`);
+      throw new KtError(`log ${origin === 'saved' ? 'meal' : 'recipe'}: unknown recipe id ${id}`);
     }
     const ingredients = (form['foodstuff'] as unknown[]).filter(isRecord);
     const title = String(form['title'] ?? '');
@@ -1711,7 +1728,7 @@ export class KtClient {
     let amount: LoggedMeal['amount'] = { kind: 'whole' };
     if (args.portions !== undefined) {
       const max = parseCzechNumber(form['portionsMax']);
-      if (max === null || max <= 0) throw new KtError(`"${title}" has no portion count, so it cannot be logged by portions. Use grams or percent, or set portions with update_meal.`);
+      if (max === null || max <= 0) throw new KtError(`"${title}" has no portion count, so it cannot be logged by portions. Use grams or percent${origin === 'saved' ? ', or set portions with update_meal' : ''}.`);
       factor = args.portions / max;
       amount = { kind: 'portions', value: args.portions, of: max };
     } else if (args.grams !== undefined) {
@@ -1736,7 +1753,11 @@ export class KtClient {
     if (factor > 10) throw new KtError(`That is ${Math.round(factor * 10) / 10} times the whole recipe, which looks like a mistake; check the amount.`);
 
     const payload: Record<string, unknown> = { ...form, diaryTimeGuid: args.meal, date };
-    if (amount.kind === 'whole') {
+    // A public recipe's form starts on "N portions" with the ingredients unscaled; a saved recipe's whole is posted as
+    // one portion (below). So the whole of a public recipe is sent as 100 % (ingredients unscaled, label "100%"),
+    // never as "1 portion" of a recipe that has four.
+    const posted: LoggedMeal['amount'] = amount.kind === 'whole' && origin === 'public' ? { kind: 'percent', value: 100 } : amount;
+    if (posted.kind === 'whole') {
       // As in logFood: post the form back whole, as the site's frontend does.
       payload['selectedUnitGuid'] = PORTION_UNIT;
       payload['count'] = 1;
@@ -1745,11 +1766,11 @@ export class KtClient {
       // label ("126 x 1 g", "0,84 x porce", "50%"). Without them the label is derived from the ingredients and can be a
       // gram off. The unit is the one the site itself lists (-2 portion, -1 percent, 1 gram); if the recipe offers none,
       // the label is left to the site and only the ingredients are scaled (dontSendUnit).
-      const wantedUnit = amount.kind === 'portions' ? -2 : amount.kind === 'percent' ? -1 : 1;
+      const wantedUnit = posted.kind === 'portions' ? -2 : posted.kind === 'percent' ? -1 : 1;
       const unit = (Array.isArray(form['units']) ? (form['units'] as unknown[]) : []).filter(isRecord).find(u => u['multiplier'] === wantedUnit);
       if (unit && typeof unit['id'] === 'string') {
         payload['selectedUnitGuid'] = unit['id'];
-        payload['selectedUnitMultiplier'] = amount.value;
+        payload['selectedUnitMultiplier'] = posted.value;
         payload['dontSendUnit'] = false;
       } else {
         payload['dontSendUnit'] = true;
@@ -1770,7 +1791,7 @@ export class KtClient {
       () => null,
     );
     try {
-      await this.authed('/user/meal/add?format=json&=', { method: 'POST', body: payload });
+      await this.authed(origin === 'saved' ? '/user/meal/add?format=json&=' : '/user/recipe/add?format=json', { method: 'POST', body: payload });
     } finally {
       this.invalidate();
     }
@@ -1781,7 +1802,15 @@ export class KtClient {
             d => d.meals.flatMap(m => m.entries).filter(e => !before.has(e.id) && e.title === title),
             () => [] as DiaryEntry[],
           );
-    const wholeMeal = (await this.listMeals().catch(() => [] as MealSummary[])).find(m => m.id === id);
+    // The whole recipe's energy, to compare the line with: from the user's own list, or for a public recipe the sum of its
+    // ingredient rows (the line is built from those; the recipe's headline figure can be off by a few percent).
+    const wholeMeal =
+      origin === 'saved'
+        ? (await this.listMeals().catch(() => [] as MealSummary[])).find(m => m.id === id)
+        : await this.getRecipe(id).then(
+            r => ({ energy: r.ingredientEnergy ?? r.total.energy, energyUnit: r.energyUnit }),
+            () => undefined,
+          );
     const whole = wholeMeal?.energy ?? null;
     return {
       date,
@@ -1798,6 +1827,86 @@ export class KtClient {
   /** Permanently deletes a saved recipe. */
   async deleteMeal(mealId: string): Promise<void> {
     await this.authed(`/user/settings/meal/delete/${encodeURIComponent(mealId)}?format=json`);
+  }
+
+  /**
+   * Copies a public recipe into the user's own saved recipes ("Moje jídla"), as the recipe page's save button does.
+   * The site answers with a message only, so the new copy is found by comparing the saved list before and after.
+   * A recipe with the same title already saved is refused unless `allowDuplicate` is set.
+   */
+  async saveRecipe(args: { recipeId: string; allowDuplicate?: boolean }): Promise<{
+    title: string;
+    message: string | null;
+    /** The new saved recipe's id (for log_meal); null when it could not be identified. */
+    mealId: string | null;
+    /** True when the saved list grew by exactly one recipe; null when the list could not be compared. */
+    confirmed: boolean | null;
+  }> {
+    const id = assertRecipeId(args.recipeId);
+    const recipe = await this.getRecipe(id);
+    const before = await this.listMeals();
+    // The list shows at most 100 recipes; with more, a new one may not appear in it and nothing can be compared.
+    const comparable = before.length < 100;
+    if (!args.allowDuplicate && before.some(m => m.title.trim().toLowerCase() === recipe.title.trim().toLowerCase())) {
+      throw new KtError(`A saved recipe called "${recipe.title}" already exists (see list_my_meals). Saving again would create a second copy; pass allow_duplicate to do it anyway.`);
+    }
+    // A refusal (code other than 0) is thrown by `authed`; an answer with no data is the envelope itself.
+    let answer: unknown;
+    try {
+      answer = await this.authed(`/recipe/add/${id}?format=json`);
+    } finally {
+      this.invalidate();
+    }
+    const message = isRecord(answer) && typeof answer['message'] === 'string' ? answer['message'] : null;
+    // Read after the write only to identify the copy; if that read fails the save is not reported as an error.
+    const after = comparable ? await this.listMeals().catch(() => null) : null;
+    if (after === null) return { title: recipe.title, message, mealId: null, confirmed: null };
+    const known = new Set(before.map(m => m.id));
+    const added = after.filter(m => !known.has(m.id));
+    return { title: recipe.title, message, mealId: added.length === 1 ? added[0]!.id : null, confirmed: added.length === 1 };
+  }
+
+  /**
+   * The site's food table (`/tabulka-potravin`): foods filtered by one nutrient's range per 100 g and/or a name,
+   * most used first. This is how to answer "foods with the most protein under 100 kcal"; search_food only matches names.
+   */
+  async browseFoods(args: {
+    query?: string;
+    nutrient?: RecipeFilterNutrient;
+    min?: number;
+    max?: number;
+    page?: number;
+    limit?: number;
+  }): Promise<FoodBrowseResult> {
+    const limit = args.limit ?? 10;
+    const page = args.page ?? 0;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 25) throw new KtError('limit must be a whole number from 1 to 25');
+    if (!Number.isInteger(page) || page < 0) throw new KtError('page must be a whole number, 0 or more');
+    if ((args.min !== undefined || args.max !== undefined) && args.nutrient === undefined) {
+      throw new KtError('Say which nutrient min / max apply to (nutrient: energy, protein, carbohydrate, fat or fibre)');
+    }
+    for (const bound of [args.min, args.max]) {
+      if (bound !== undefined && (!Number.isFinite(bound) || bound < 0)) throw new KtError('min and max must be numbers, 0 or more');
+    }
+    if (args.min !== undefined && args.max !== undefined && args.min > args.max) throw new KtError('min must not be above max');
+    if (args.nutrient === undefined && (args.query ?? '').trim() === '') throw new KtError('Give a name (query) or a nutrient range to browse by');
+    const sliderType = args.nutrient === undefined ? 0 : RECIPE_FILTER_CODES[args.nutrient];
+    // The site's slider starts at 0 and ends at the top of the scale (3800 for energy, 100 g otherwise); a missing bound means "no limit".
+    const qs = new URLSearchParams({
+      format: 'json',
+      page: String(page),
+      limit: String(limit),
+      query: (args.query ?? '').trim().slice(0, 100),
+      type: '0',
+      brand: '0',
+      min: String(args.min ?? 0),
+      max: String(args.max ?? (sliderType === 0 ? 3800 : 100)),
+      sliderType: String(sliderType),
+    });
+    // The list answers anonymously too, but then in the default energy unit; logged in, it is the user's own.
+    if (!this.cookie) await this.login();
+    const { text } = await this.request(`/foodstuff/filter-list?${qs.toString()}`);
+    return parseFoodBrowse(text);
   }
 
   // ---------------------------------------------------------------------

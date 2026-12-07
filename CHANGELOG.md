@@ -8,6 +8,37 @@ listed under **Changed** with what to do about them.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-07
+
+### Added
+
+- **`log_recipe`**: logs a recipe from the public catalogue (`/recepty`) into the
+  diary, whole or by `portions`, `grams` or `percent`, on any day (a future one
+  too, for planning) and in any meal. It does what the "add to diary" button on
+  a recipe page does (`/user/recipe/add`); nothing is saved to the user's
+  recipes. Before this, an agent had to look every ingredient up and log it one
+  by one. The line the site writes is compared with the sum of the recipe's
+  ingredient rows, not with the author's headline energy, which can be a few
+  percent off.
+- **`save_recipe`**: copies a public recipe into the user's saved recipes
+  ("Moje jídla") and returns the new `meal_id`. It refuses a second copy with
+  the same title unless `allow_duplicate` is set.
+- **`browse_foods`**: the food table (`/tabulka-potravin`) filtered by the range
+  of one nutrient per 100 g and/or a name, most used first. `search_food` only
+  matches names.
+- Live checks for all three in `scripts/smoke.mjs`: a public recipe is logged
+  on an empty test day and saved to the user's meals, and both are removed
+  again.
+
+### Changed
+
+- The tool list is about 63 300 characters with the three new tools (it was
+  59 100); the size test now allows 64 000 instead of 60 000.
+- `get_recipe` points to `log_recipe` and `save_recipe` instead of suggesting
+  to log the ingredients one by one.
+- `scripts/smoke.mjs` no longer expects an energy output in the day balance,
+  which is `null` by design when the account has its own energy goal.
+
 ## [0.2.1] - 2026-12-05
 
 ### Fixed
