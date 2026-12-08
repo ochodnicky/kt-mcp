@@ -948,14 +948,17 @@ export class KtClient {
       throw error;
     }
 
-    // Capture a rotated session cookie whenever the site issues one.
-    const setCookie = response.headers.getSetCookie?.() ?? [];
-    const jsession = setCookie.find(c => c.startsWith('JSESSIONID='));
-    if (jsession) this.cookie = jsession.split(';')[0] ?? null;
-
     // Spring Security answers unauthenticated /user/** with a 302 to /login.
     const location = response.headers.get('location') ?? '';
     const redirectedToLogin = response.status >= 300 && response.status < 400 && location.includes('/login');
+
+    // A login redirect may issue an anonymous session. Keep the existing cookie
+    // so authed() can tell whether a concurrent request actually refreshed it.
+    if (!redirectedToLogin) {
+      const setCookie = response.headers.getSetCookie?.() ?? [];
+      const jsession = setCookie.find(c => c.startsWith('JSESSIONID='));
+      if (jsession) this.cookie = jsession.split(';')[0] ?? null;
+    }
 
     return { status: response.status, redirectedToLogin, text };
   }
