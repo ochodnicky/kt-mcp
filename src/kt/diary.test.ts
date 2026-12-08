@@ -258,7 +258,7 @@ test('rejects an answer for a different day than the one requested', () => {
 const realFetch = globalThis.fetch;
 let calls: string[] = [];
 
-type Responder = (url: URL, init: RequestInit | undefined) => Response;
+type Responder = (url: URL, init: RequestInit | undefined) => Response | Promise<Response>;
 
 function stubFetch(responder: Responder) {
   calls = [];
@@ -272,8 +272,13 @@ function stubFetch(responder: Responder) {
 const json = (body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json', ...headers } });
 
-const loginOk = () => json({ code: 0, message: null, data: null }, { 'set-cookie': 'JSESSIONID=fake; Path=/; HttpOnly' });
-const toLogin = () => new Response(null, { status: 302, headers: { location: 'https://www.kaloricketabulky.cz/login' } });
+const loginOk = (session = 'fake') =>
+  json({ code: 0, message: null, data: null }, { 'set-cookie': `JSESSIONID=${session}; Path=/; HttpOnly` });
+const toLogin = (session?: string) => {
+  const headers = new Headers({ location: 'https://www.kaloricketabulky.cz/login' });
+  if (session) headers.set('set-cookie', `JSESSIONID=${session}; Path=/; HttpOnly`);
+  return new Response(null, { status: 302, headers });
+};
 const diaryDate = (url: URL) => /\/user\/diary\/(\d{2}\.\d{2}\.\d{4})\/get/.exec(url.pathname)?.[1];
 
 /** The site's day payload for a dd.MM.yyyy date (winter-time midnight; fine for the November test days). */
@@ -315,6 +320,52 @@ test('getDayEntries re-logs in once when the session has expired', async () => {
   const day = await client().getDayEntries(DAY);
   assert.equal(day.entryCount, 0);
   assert.equal(calls.filter(c => c === '/login/create').length, 2);
+});
+
+test('getDayEntries re-logs in when the login redirect sets an anonymous session', async () => {
+  let logins = 0;
+  stubFetch((url, init) => {
+    if (url.pathname === '/login/create') return loginOk(++logins === 1 ? 'expired' : 'authenticated');
+    const cookie = new Headers(init?.headers).get('cookie');
+    if (cookie !== 'JSESSIONID=authenticated') return toLogin('anonymous');
+    return json(envelope(payloadFor(DAY, false)));
+  });
+  assert.equal((await client().getDayEntries(DAY)).entryCount, 0);
+  assert.equal(logins, 2);
+});
+
+test('a late login redirect cannot overwrite the session refreshed by a concurrent diary read', { timeout: 1_000 }, async () => {
+  const firstDate = '09.11.2026';
+  const secondDate = '10.11.2026';
+  let markSecondRequestStarted!: () => void;
+  const secondRequestStarted = new Promise<void>(resolve => { markSecondRequestStarted = resolve; });
+  let releaseLateRedirect!: (response: Response) => void;
+  const lateRedirect = new Promise<Response>(resolve => { releaseLateRedirect = resolve; });
+  let logins = 0;
+  stubFetch(async (url, init) => {
+    if (url.pathname === '/login/create') return loginOk(++logins === 1 ? 'expired' : 'authenticated');
+    const date = diaryDate(url);
+    assert.ok(date);
+    const cookie = new Headers(init?.headers).get('cookie');
+    if (cookie === 'JSESSIONID=authenticated') return json(envelope(payloadFor(date, false)));
+    if (cookie === 'JSESSIONID=expired' && date === secondDate) {
+      markSecondRequestStarted();
+      return lateRedirect;
+    }
+    if (cookie === 'JSESSIONID=expired') await secondRequestStarted;
+    return toLogin('anonymous');
+  });
+  const kt = client();
+  const first = kt.getDayEntries(firstDate);
+  const second = kt.getDayEntries(secondDate);
+  try {
+    assert.equal((await first).entryCount, 0);
+  } finally {
+    releaseLateRedirect(toLogin('anonymous'));
+    await Promise.allSettled([first, second]);
+  }
+  assert.equal((await second).entryCount, 0);
+  assert.equal(logins, 2);
 });
 
 test('getDayEntries throws on an unexpected body, even a well-formed envelope with no data', async () => {
